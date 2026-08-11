@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from pathlib import PurePath
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+
+from rag.models import ChunkOptions, ChunkStrategy, EmbeddingOptions, IngestOptions, ParseMode, ParseOptions
 
 from shared.config import settings
 from shared.rag_store import Principal
@@ -15,7 +17,10 @@ from app.core.security import require_principal
 router = APIRouter()
 
 
-_ALLOWED_SUFFIXES = {".md", ".txt", ".json", ".csv", ".log", ".html", ".htm", ".pdf", ".docx"}
+_ALLOWED_SUFFIXES = {
+    ".md", ".txt", ".json", ".csv", ".log", ".html", ".htm", ".pdf", ".docx",
+    ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff",
+}
 
 
 async def _validate_upload(file: UploadFile) -> tuple[str, int]:
@@ -41,7 +46,7 @@ async def _validate_upload(file: UploadFile) -> tuple[str, int]:
 
 
 async def _upload_document(
-    *, request: Request, file: UploadFile, principal: Principal, kb_id: str
+    *, request: Request, file: UploadFile, principal: Principal, kb_id: str, options: IngestOptions
 ):
     container = request.app.state.container
     try:
@@ -60,7 +65,12 @@ async def _upload_document(
     else:
         await container.object_store.put_bytes(key, await file.read(), file.content_type or "application/octet-stream")
     record = await container.rag_store.create_document_with_outbox(
-        tenant_id=principal.tenant_id, kb_id=kb_id, filename=filename, blob_key=key
+        tenant_id=principal.tenant_id,
+        kb_id=kb_id,
+        filename=filename,
+        blob_key=key,
+        source_size_bytes=size,
+        options=options.model_dump(mode="json"),
     )
     return {**record, "status": DocumentStatus.UPLOADED.value}
 
@@ -70,9 +80,30 @@ async def upload_document(
     request: Request,
     kb_id: str,
     file: UploadFile = File(...),
+    parse_mode: ParseMode = Form(default=ParseMode.TEXT),
+    parse_language: str = Form(default="ch"),
+    chunk_strategy: ChunkStrategy = Form(default=ChunkStrategy.MOLECULE),
+    child_chunk_size: int = Form(default=800, ge=128, le=20_000),
+    parent_chunk_size: int = Form(default=2400, ge=256, le=60_000),
+    overlap_before: int = Form(default=120, ge=0, le=4000),
+    overlap_after: int = Form(default=120, ge=0, le=4000),
+    embedding_model: str | None = Form(default=None),
     principal: Principal = Depends(require_principal),
 ):
-    return await _upload_document(request=request, file=file, principal=principal, kb_id=kb_id)
+    options = IngestOptions(
+        parse=ParseOptions(mode=parse_mode, language=parse_language),
+        chunk=ChunkOptions(
+            strategy=chunk_strategy,
+            child_size=child_chunk_size,
+            parent_size=parent_chunk_size,
+            overlap_before=overlap_before,
+            overlap_after=overlap_after,
+        ),
+        embedding=EmbeddingOptions(model=embedding_model),
+    )
+    return await _upload_document(
+        request=request, file=file, principal=principal, kb_id=kb_id, options=options
+    )
 
 
 @router.post("/documents", deprecated=True)
@@ -83,7 +114,11 @@ async def upload_legacy_document(
     if principal.tenant_id != settings.legacy_tenant_id:
         raise HTTPException(status_code=410, detail="use /knowledge-bases/{kb_id}/documents")
     return await _upload_document(
-        request=request, file=file, principal=principal, kb_id=settings.legacy_knowledge_base_id
+        request=request,
+        file=file,
+        principal=principal,
+        kb_id=settings.legacy_knowledge_base_id,
+        options=IngestOptions(),
     )
 
 

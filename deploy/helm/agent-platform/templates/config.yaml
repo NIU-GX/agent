@@ -13,6 +13,12 @@ data:
   AUTO_CREATE_SCHEMA: {{ .Values.env.AUTO_CREATE_SCHEMA | quote }}
   RAG_MAX_UPLOAD_BYTES: {{ .Values.env.RAG_MAX_UPLOAD_BYTES | quote }}
   RAG_PARSER_TIMEOUT_SECONDS: {{ .Values.env.RAG_PARSER_TIMEOUT_SECONDS | quote }}
+  RAG_LARGE_PARSER_TIMEOUT_SECONDS: {{ .Values.env.RAG_LARGE_PARSER_TIMEOUT_SECONDS | quote }}
+  RAG_LARGE_STAGE_LEASE_SECONDS: {{ .Values.env.RAG_LARGE_STAGE_LEASE_SECONDS | quote }}
+  RAG_LARGE_FILE_THRESHOLD_BYTES: {{ .Values.env.RAG_LARGE_FILE_THRESHOLD_BYTES | quote }}
+  RAG_LARGE_CONSUMER_TIMEOUT_MS: {{ .Values.env.RAG_LARGE_CONSUMER_TIMEOUT_MS | quote }}
+  RAG_MINERU_API_URL: {{ .Values.env.RAG_MINERU_API_URL | quote }}
+  RAG_MINERU_TIMEOUT_SECONDS: {{ .Values.env.RAG_MINERU_TIMEOUT_SECONDS | quote }}
   POSTGRES_HOST: {{ .Values.env.POSTGRES_HOST | quote }}
   LLM_BASE_URL: {{ .Values.env.LLM_BASE_URL | default (printf "http://%s-litellm:4000" .Release.Name) | quote }}
   LLM_CHAT_MODEL: {{ .Values.env.LLM_CHAT_MODEL | default "gpt-4o-mini" | quote }}

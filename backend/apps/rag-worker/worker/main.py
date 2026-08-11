@@ -8,6 +8,7 @@ import os
 
 from llm_gateway import LLMGateway, build_rate_limiter
 from rag.ingest import run_chunk, run_embed, run_index, run_parse
+from rag.chunking import LLMModelSegmenter
 from rag.models import QueueMessage
 from rag.mq import OutboxDispatcher, RagConsumer, connect_rabbitmq
 from rag.store import MinioObjectStore, MilvusVectorStore, OpenSearchLexicalStore
@@ -50,13 +51,26 @@ async def main() -> None:
 
     async def _process(msg: QueueMessage, operation) -> bool:
         """Outbox owns transition; consumer acknowledgement never advances a skipped event."""
-        claimed = await rag_store.claim_stage(msg.job_id)
+        is_large_parse = (
+            msg.stage == RagStage.PARSE
+            and msg.source_size_bytes >= settings.rag_large_file_threshold_bytes
+        )
+        lease_seconds = (
+            settings.rag_large_stage_lease_seconds if is_large_parse else settings.rag_stage_lease_seconds
+        )
+        claimed = await rag_store.claim_stage(msg.job_id, lease_seconds=lease_seconds)
         if claimed is None:
             logger.info("ignore duplicate or leased stage run=%s", msg.job_id)
             return False
         msg.attempt = int(claimed["attempt"])
         try:
-            timeout = settings.rag_parser_timeout_seconds if msg.stage == RagStage.PARSE else None
+            timeout = None
+            if msg.stage == RagStage.PARSE:
+                timeout = (
+                    settings.rag_large_parser_timeout_seconds
+                    if is_large_parse
+                    else settings.rag_parser_timeout_seconds
+                )
             if timeout:
                 await asyncio.wait_for(operation(msg), timeout=timeout)
             else:
@@ -81,7 +95,12 @@ async def main() -> None:
 
     async def handle_chunk(msg: QueueMessage) -> bool:
         async def operation(m: QueueMessage) -> None:
-            await run_chunk(m, store=store, status=noop_status)
+            await run_chunk(
+                m,
+                store=store,
+                status=noop_status,
+                model_segmenter=LLMModelSegmenter(llm),
+            )
             raw = json.loads((await store.get_bytes(m.payload_ref)).decode("utf-8"))
             await rag_store.save_parent_chunks(m.document_version_id or m.doc_id, raw)
 
@@ -91,7 +110,7 @@ async def main() -> None:
         return await _process(
             msg,
             lambda m: run_embed(
-                m, store=store, embedder=llm, status=noop_status, batch_size=settings.embed_batch_size
+                m, store=store, embedder=llm, status=noop_status
             ),
         )
 
@@ -124,10 +143,21 @@ async def main() -> None:
     conn = await connect_rabbitmq()
     logger.info("worker connected, stages=%s", [s.value for s in stages])
 
-    tasks = [asyncio.create_task(OutboxDispatcher(store=rag_store).run(conn))] + [
-        asyncio.create_task(RagConsumer(stage=stage, handler=handlers[stage]).run(conn))
-        for stage in stages
-    ]
+    tasks = [asyncio.create_task(OutboxDispatcher(store=rag_store).run(conn))]
+    for stage in stages:
+        if stage == RagStage.PARSE:
+            tasks.extend(
+                [
+                    asyncio.create_task(
+                        RagConsumer(stage=stage, handler=handlers[stage], parse_lane="small").run(conn)
+                    ),
+                    asyncio.create_task(
+                        RagConsumer(stage=stage, handler=handlers[stage], parse_lane="large").run(conn)
+                    ),
+                ]
+            )
+        else:
+            tasks.append(asyncio.create_task(RagConsumer(stage=stage, handler=handlers[stage]).run(conn)))
     try:
         await asyncio.gather(*tasks)
     finally:

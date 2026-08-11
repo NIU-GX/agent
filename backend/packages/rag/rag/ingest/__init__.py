@@ -7,16 +7,16 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
-import uuid
-from zipfile import ZipFile
 from pathlib import Path
 from typing import Any, Protocol
 
 from shared.logging import get_logger
 from shared.config import settings
 
+from rag.chunking import ModelSegmenter, chunk_document, parent_child_chunk as _parent_child_chunk
+from rag.embedding import EmbeddingClient, Vectorizer
 from rag.models import Chunk, ParsedDocument, QueueMessage
+from rag.parsing import DocumentParser, parser_for
 
 logger = get_logger(__name__)
 
@@ -37,8 +37,8 @@ class VectorStore(Protocol):
     async def delete_by_doc_id(self, doc_id: str) -> None: ...
 
 
-class Embedder(Protocol):
-    async def embed(self, texts: list[str]) -> list[list[float]]: ...
+class Embedder(EmbeddingClient, Protocol):
+    pass
 
 
 class StatusUpdater(Protocol):
@@ -58,73 +58,45 @@ async def run_parse(
     *,
     store: ObjectStore,
     status: StatusUpdater,
+    parser: DocumentParser | None = None,
 ) -> None:
-    """从 MinIO 拉取原文，解析为纯文本，写回中间产物。"""
+    """从 MinIO 拉取原文，按文档策略解析为 Markdown 与结构化元数据。"""
     await status.set_job_stage(msg.job_id, "parse", "running", attempt=msg.attempt)
     await status.set_document_status(msg.doc_id, "parsing")
 
     raw = await store.get_bytes(msg.payload_ref)
     filename = Path(msg.payload_ref).name
-    text = _extract_text(raw, filename)
+    result = await (parser or parser_for(msg.options.parse)).parse(raw, filename, msg.options.parse)
 
     parsed = ParsedDocument(
         doc_id=msg.doc_id,
         filename=filename,
-        text=text,
+        text=result.text,
+        sections=result.sections,
+        assets=result.assets,
         metadata={
             "source_key": msg.payload_ref,
             "tenant_id": msg.tenant_id or "",
             "kb_id": msg.kb_id or "",
             "document_version_id": msg.document_version_id or "",
+            "parse_mode": msg.options.parse.mode.value,
+            **result.metadata,
         },
     )
     out_key = f"parsed/{msg.document_version_id or msg.doc_id}.json"
     await store.put_bytes(out_key, parsed.model_dump_json().encode("utf-8"), "application/json")
     # 后续阶段通过 payload_ref 读取 parsed json
     msg.payload_ref = out_key
-    msg.content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    msg.content_hash = hashlib.sha256(result.text.encode("utf-8")).hexdigest()
 
     await status.set_job_stage(msg.job_id, "parse", "succeeded", attempt=msg.attempt)
-    logger.info("parse done doc_id=%s chars=%s", msg.doc_id, len(text))
-
-
-def _extract_text(raw: bytes, filename: str) -> str:
-    """按扩展名解析文本；docx/html 走专用路径，未知类型严格失败而非静默乱码。"""
-    lower = filename.lower()
-    if lower.endswith((".md", ".txt", ".json", ".csv", ".log")):
-        return raw.decode("utf-8", errors="ignore")
-    if lower.endswith((".html", ".htm")):
-        text = raw.decode("utf-8", errors="ignore")
-        text = re.sub(r"(?is)<script.*?>.*?</script>", " ", text)
-        text = re.sub(r"(?is)<style.*?>.*?</style>", " ", text)
-        text = re.sub(r"(?s)<[^>]+>", " ", text)
-        return re.sub(r"\s+", " ", text).strip()
-    if lower.endswith(".pdf"):
-        from pypdf import PdfReader
-        import io
-
-        reader = PdfReader(io.BytesIO(raw))
-        if len(reader.pages) > settings.rag_max_pdf_pages:
-            raise ValueError(f"pdf page count exceeds {settings.rag_max_pdf_pages}")
-        text = "\n".join(page.extract_text() or "" for page in reader.pages)
-        if not text.strip():
-            raise ValueError("pdf has no extractable text; OCR is required")
-        return text
-    if lower.endswith(".docx"):
-        try:
-            import io
-            with ZipFile(io.BytesIO(raw)) as zf:
-                total_uncompressed = sum(info.file_size for info in zf.infolist())
-                compressed = max(sum(info.compress_size for info in zf.infolist()), 1)
-                if total_uncompressed > settings.rag_max_docx_uncompressed_bytes:
-                    raise ValueError("docx uncompressed content exceeds limit")
-                if total_uncompressed / compressed > settings.rag_max_docx_compression_ratio:
-                    raise ValueError("docx compression ratio exceeds limit")
-                xml = zf.read("word/document.xml").decode("utf-8", errors="ignore")
-            return re.sub(r"<[^>]+>", " ", xml)
-        except Exception as exc:  # noqa: BLE001
-            raise ValueError(f"docx parse failed: {exc}") from exc
-    raise ValueError(f"unsupported file type: {filename}")
+    logger.info(
+        "parse done doc_id=%s chars=%s mode=%s assets=%s",
+        msg.doc_id,
+        len(result.text),
+        msg.options.parse.mode.value,
+        len(result.assets),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -136,20 +108,14 @@ async def run_chunk(
     *,
     store: ObjectStore,
     status: StatusUpdater,
-    chunk_size: int = 800,
-    chunk_overlap: int = 120,
+    model_segmenter: ModelSegmenter | None = None,
 ) -> None:
-    """递归字符切分 + parent-child：父块保存上下文，子块用于检索。"""
+    """按文档策略切分；父块保存上下文，子块用于检索。"""
     await status.set_job_stage(msg.job_id, "chunk", "running", attempt=msg.attempt)
     await status.set_document_status(msg.doc_id, "chunking")
 
     parsed = ParsedDocument.model_validate_json(await store.get_bytes(msg.payload_ref))
-    chunks = parent_child_chunk(
-        parsed,
-        child_size=chunk_size,
-        child_overlap=chunk_overlap,
-        parent_size=chunk_size * 3,
-    )
+    chunks = await chunk_document(parsed, msg.options.chunk, model_segmenter=model_segmenter)
     out_key = f"chunks/{msg.document_version_id or msg.doc_id}.json"
     payload = json.dumps([c.model_dump() for c in chunks], ensure_ascii=False).encode("utf-8")
     await store.put_bytes(out_key, payload, "application/json")
@@ -157,7 +123,12 @@ async def run_chunk(
 
     await status.set_document_status(msg.doc_id, "chunking", chunk_count=len(chunks))
     await status.set_job_stage(msg.job_id, "chunk", "succeeded", attempt=msg.attempt)
-    logger.info("chunk done doc_id=%s count=%s", msg.doc_id, len(chunks))
+    logger.info(
+        "chunk done doc_id=%s count=%s strategy=%s",
+        msg.doc_id,
+        len(chunks),
+        msg.options.chunk.strategy.value,
+    )
 
 
 def recursive_split(text: str, size: int, overlap: int) -> list[str]:
@@ -205,42 +176,13 @@ def parent_child_chunk(
     child_overlap: int,
     parent_size: int,
 ) -> list[Chunk]:
-    """Parent-Child：父块承载宽上下文，子块做向量检索命中后回填父块。"""
-    parents = recursive_split(parsed.text, parent_size, overlap=parent_size // 10)
-    results: list[Chunk] = []
-    for parent_text in parents:
-        parent_id = str(uuid.uuid4())
-        # 父块本身也入库，便于直接展示宽上下文
-        results.append(
-            Chunk(
-                chunk_id=parent_id,
-                doc_id=parsed.doc_id,
-                parent_id=None,
-                text=parent_text,
-                metadata={
-                    **parsed.metadata,
-                    "filename": parsed.filename,
-                    "kind": "parent",
-                    "source": parsed.filename,
-                },
-            )
-        )
-        for child_text in recursive_split(parent_text, child_size, child_overlap):
-            results.append(
-                Chunk(
-                    chunk_id=str(uuid.uuid4()),
-                    doc_id=parsed.doc_id,
-                    parent_id=parent_id,
-                    text=child_text,
-                    metadata={
-                        **parsed.metadata,
-                        "filename": parsed.filename,
-                        "kind": "child",
-                        "source": parsed.filename,
-                    },
-                )
-            )
-    return results
+    """兼容原有调用面，实际实现已迁移到 rag.chunking。"""
+    return _parent_child_chunk(
+        parsed,
+        child_size=child_size,
+        child_overlap=child_overlap,
+        parent_size=parent_size,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -253,29 +195,18 @@ async def run_embed(
     store: ObjectStore,
     embedder: Embedder,
     status: StatusUpdater,
-    batch_size: int = 32,
+    batch_size: int | None = None,
 ) -> None:
-    """批量调用网关 embedding，写回带向量的 chunks。"""
+    """向量化子块，集中校验模型、输入长度、维度与重复文本。"""
     await status.set_job_stage(msg.job_id, "embed", "running", attempt=msg.attempt)
     await status.set_document_status(msg.doc_id, "embedding")
 
     raw = json.loads((await store.get_bytes(msg.payload_ref)).decode("utf-8"))
     chunks = [Chunk.model_validate(item) for item in raw]
-    children = [c for c in chunks if c.metadata.get("kind") == "child"]
-    texts = [c.text for c in children]
-
-    vectors: list[list[float]] = []
-    for i in range(0, len(texts), batch_size):
-        batch = texts[i : i + batch_size]
-        vectors.extend(await embedder.embed(batch))
-
-    if len(children) != len(vectors):
-        raise ValueError(f"embed size mismatch: chunks={len(children)} vectors={len(vectors)}")
-    from rag.sparse import bm25_sparse
-
-    for chunk, vec in zip(children, vectors):
-        chunk.dense_vector = vec
-        chunk.sparse_vector = bm25_sparse(chunk.text)
+    options = msg.options.embedding
+    if batch_size is not None:
+        options = options.model_copy(update={"batch_size": batch_size})
+    await Vectorizer(embedder, options, expected_dim=settings.milvus_dim).vectorize(chunks)
 
     out_key = f"embedded/{msg.document_version_id or msg.doc_id}.json"
     payload = json.dumps([c.model_dump() for c in chunks], ensure_ascii=False).encode("utf-8")
@@ -283,7 +214,7 @@ async def run_embed(
     msg.payload_ref = out_key
 
     await status.set_job_stage(msg.job_id, "embed", "succeeded", attempt=msg.attempt)
-    logger.info("embed done doc_id=%s count=%s", msg.doc_id, len(chunks))
+    logger.info("embed done doc_id=%s count=%s model=%s", msg.doc_id, len(chunks), options.model)
 
 
 # ---------------------------------------------------------------------------

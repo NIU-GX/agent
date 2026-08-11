@@ -134,8 +134,31 @@ flowchart LR
 
 ## 6. RAG 异步解耦
 
-API 上传 → MinIO → 发布 `rag.parse`；Worker：parse → chunk → embed → index。
-状态回写 Postgres。Retrieve：rewrite → hybrid → RRF → rerank → context。
+API 上传时将原文件写入 MinIO，Postgres 保存文档版本、文件大小和不可变的入库策略；Outbox 只发布对象引用和策略快照。
+Worker 的阶段转移仍由 Outbox 事务创建，消费成功只 ack 当前消息，因此重复投递、消费者重启和人工重放不会跳过阶段。
+
+```mermaid
+flowchart LR
+  U[Upload] --> O[MinIO raw object]
+  O --> OB[Postgres Outbox]
+  OB --> S[rag.parse.small]
+  OB --> L[rag.parse.large]
+  S --> P[Parser]
+  L --> P
+  P --> C[rag.chunk]
+  C --> E[rag.embed]
+  E --> I[rag.index]
+  I --> V[Milvus and OpenSearch]
+```
+
+- `rag.parse.small` 处理常规文件；`rag.parse.large` 按 `RAG_LARGE_FILE_THRESHOLD_BYTES` 路由，使用 lazy queue、`prefetch=1`、更长的 worker timeout 与数据库 lease。两队列都不设置消息 TTL。
+- `text` 走本地轻量解析；`multimodal` 与 `ocr` 经 `RAG_MINERU_API_URL` 调用 MinerU FastAPI。产物统一为 Markdown、页面结构与图片/表格资源元数据；生产环境应让 MinerU 和对象存储使用持久化共享输出目录或由适配器回存图片资产。
+- 切分策略为 `fixed`、`semantic`、`model`、`molecule`。`semantic` 以句子和词项相似度寻找边界；`model` 只允许返回原文字符边界；`molecule` 保留标题、段落、列表和表格等原子单元。所有子块带前后双向冗余，父块用于命中后的上下文回填。
+- 向量化只处理子块，按文本去重后批量请求 embedding，并校验输入长度和向量维度；`embedding_model` 与维度写入块元数据，防止不同模型误写入同一索引。
+
+`POST /knowledge-bases/{kb_id}/documents` 支持 multipart 字段：`parse_mode`（`text|multimodal|ocr`）、`parse_language`、`chunk_strategy`（`fixed|semantic|model|molecule`）、`child_chunk_size`、`parent_chunk_size`、`overlap_before`、`overlap_after` 与 `embedding_model`。策略会随入库任务持久化，重试和 replay 不会回退为默认值。
+
+Retrieve：rewrite → hybrid → RRF → rerank → context。
 
 ## 7. 网关与 Eval
 

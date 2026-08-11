@@ -2,11 +2,58 @@
 
 from __future__ import annotations
 
+from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel, Field
 
 from shared.schemas import RagStage
+
+
+class ParseMode(str, Enum):
+    """文档解析路径。"""
+
+    TEXT = "text"
+    MULTIMODAL = "multimodal"
+    OCR = "ocr"
+
+
+class ChunkStrategy(str, Enum):
+    """文本切分策略。"""
+
+    FIXED = "fixed"
+    SEMANTIC = "semantic"
+    MODEL = "model"
+    MOLECULE = "molecule"
+
+
+class ParseOptions(BaseModel):
+    mode: ParseMode = ParseMode.TEXT
+    language: str = "ch"
+    extract_images: bool = True
+
+
+class ChunkOptions(BaseModel):
+    strategy: ChunkStrategy = ChunkStrategy.MOLECULE
+    child_size: int = Field(default=800, ge=128, le=20_000)
+    parent_size: int = Field(default=2_400, ge=256, le=60_000)
+    overlap_before: int = Field(default=120, ge=0, le=4_000)
+    overlap_after: int = Field(default=120, ge=0, le=4_000)
+    semantic_threshold: float = Field(default=0.18, ge=0.0, le=1.0)
+
+
+class EmbeddingOptions(BaseModel):
+    model: str | None = None
+    batch_size: int = Field(default=32, ge=1, le=512)
+    max_input_chars: int = Field(default=12_000, ge=256, le=100_000)
+
+
+class IngestOptions(BaseModel):
+    """每个文档版本持久化的入库策略，可在重试/重放时复用。"""
+
+    parse: ParseOptions = Field(default_factory=ParseOptions)
+    chunk: ChunkOptions = Field(default_factory=ChunkOptions)
+    embedding: EmbeddingOptions = Field(default_factory=EmbeddingOptions)
 
 
 class Chunk(BaseModel):
@@ -23,12 +70,13 @@ class Chunk(BaseModel):
 
 
 class ParsedDocument(BaseModel):
-    """Parse 阶段产出：纯文本 + 可选结构信息。"""
+    """Parse 阶段产出：Markdown 文本、页面结构与可追溯资源。"""
 
     doc_id: str
     filename: str
     text: str
     sections: list[dict[str, Any]] = Field(default_factory=list)
+    assets: list[dict[str, Any]] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -69,3 +117,5 @@ class QueueMessage(BaseModel):
     tenant_id: str | None = None
     kb_id: str | None = None
     outbox_event_id: str | None = None
+    source_size_bytes: int = Field(default=0, ge=0)
+    options: IngestOptions = Field(default_factory=IngestOptions)

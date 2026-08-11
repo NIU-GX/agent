@@ -2,7 +2,7 @@
 
 队列拓扑（与技术方案一致）：
   Exchange: rag.direct (direct)
-  Queues:   rag.parse / rag.chunk / rag.embed / rag.index / rag.dlq
+  Queues:   rag.parse.small / rag.parse.large / rag.chunk / rag.embed / rag.index / rag.dlq
   每业务队列绑定 DLX -> rag.dlq
 """
 
@@ -30,11 +30,14 @@ DLQ_NAME = "rag.dlq"
 
 # 阶段 → 队列名
 STAGE_QUEUE: dict[RagStage, str] = {
-    RagStage.PARSE: "rag.parse",
+    RagStage.PARSE: "rag.parse.small",
     RagStage.CHUNK: "rag.chunk",
     RagStage.EMBED: "rag.embed",
     RagStage.INDEX: "rag.index",
 }
+
+PARSE_SMALL_QUEUE = "rag.parse.small"
+PARSE_LARGE_QUEUE = "rag.parse.large"
 
 # 流水线下一阶段（index 之后结束）
 NEXT_STAGE: dict[RagStage, RagStage | None] = {
@@ -59,7 +62,19 @@ async def declare_topology(channel: aio_pika.Channel) -> aio_pika.Exchange:
 
     exchange = await channel.declare_exchange(EXCHANGE_NAME, ExchangeType.DIRECT, durable=True)
 
-    for stage, queue_name in STAGE_QUEUE.items():
+    queues: dict[str, dict[str, Any]] = {
+        PARSE_SMALL_QUEUE: {},
+        PARSE_LARGE_QUEUE: {
+            # 大文件只传 MinIO 引用；lazy 队列避免大量待处理任务挤占 broker 内存。
+            "x-queue-mode": "lazy",
+            # 不设置 x-message-ttl，长文档等待期间不会因过期被投进 DLQ。
+            "x-consumer-timeout": settings.rag_large_consumer_timeout_ms,
+        },
+        STAGE_QUEUE[RagStage.CHUNK]: {},
+        STAGE_QUEUE[RagStage.EMBED]: {},
+        STAGE_QUEUE[RagStage.INDEX]: {},
+    }
+    for queue_name, extra_args in queues.items():
         queue = await channel.declare_queue(
             queue_name,
             durable=True,
@@ -67,10 +82,11 @@ async def declare_topology(channel: aio_pika.Channel) -> aio_pika.Exchange:
                 # 消息被 reject/nack(requeue=False) 或 TTL 到期后进入 DLX
                 "x-dead-letter-exchange": DLX_EXCHANGE,
                 "x-dead-letter-routing-key": DLQ_NAME,
+                **extra_args,
             },
         )
         await queue.bind(exchange, routing_key=queue_name)
-        logger.info("declared queue=%s stage=%s", queue_name, stage)
+        logger.info("declared queue=%s", queue_name)
 
     return exchange
 
@@ -83,7 +99,7 @@ class RagPublisher:
         self.exchange = exchange
 
     async def publish(self, message: QueueMessage) -> None:
-        queue_name = STAGE_QUEUE[message.stage]
+        queue_name = queue_for_message(message)
         body = message.model_dump_json().encode("utf-8")
         await self.exchange.publish(
             Message(
@@ -144,15 +160,22 @@ class RagConsumer:
         stage: RagStage,
         handler: ConsumerHandler,
         max_retries: int | None = None,
+        parse_lane: str | None = None,
     ) -> None:
         self.stage = stage
         self.handler = handler
         self.max_retries = max_retries or settings.rag_max_retries
-        self.queue_name = STAGE_QUEUE[stage]
+        if parse_lane is not None and stage != RagStage.PARSE:
+            raise ValueError("parse_lane is only valid for parse consumers")
+        self.queue_name = (
+            parse_queue_for_lane(parse_lane)
+            if stage == RagStage.PARSE and parse_lane is not None
+            else STAGE_QUEUE[stage]
+        )
 
     async def run(self, connection: aio_pika.RobustConnection) -> None:
         channel = await connection.channel()
-        await channel.set_qos(prefetch_count=4)
+        await channel.set_qos(prefetch_count=1 if self.queue_name == PARSE_LARGE_QUEUE else 4)
         exchange = await declare_topology(channel)
         publisher = RagPublisher(channel, exchange)
         queue = await channel.get_queue(self.queue_name)
@@ -182,6 +205,11 @@ class RagConsumer:
                             payload_ref=msg.payload_ref,
                             attempt=0,
                             content_hash=msg.content_hash,
+                            document_version_id=msg.document_version_id,
+                            tenant_id=msg.tenant_id,
+                            kb_id=msg.kb_id,
+                            source_size_bytes=msg.source_size_bytes,
+                            options=msg.options,
                         )
                     )
             except Exception as exc:  # noqa: BLE001
@@ -201,8 +229,29 @@ class RagConsumer:
                             payload_ref=msg.payload_ref,
                             attempt=msg.attempt + 1,
                             content_hash=msg.content_hash,
+                            document_version_id=msg.document_version_id,
+                            tenant_id=msg.tenant_id,
+                            kb_id=msg.kb_id,
+                            source_size_bytes=msg.source_size_bytes,
+                            options=msg.options,
                         )
                     )
                 else:
                     # 超过重试：抛出以触发 nack -> DLQ（process requeue=False）
                     raise
+
+
+def parse_queue_for_lane(lane: str | None) -> str:
+    if lane == "large":
+        return PARSE_LARGE_QUEUE
+    if lane in {None, "small"}:
+        return PARSE_SMALL_QUEUE
+    raise ValueError(f"unknown parse lane: {lane}")
+
+
+def queue_for_message(message: QueueMessage) -> str:
+    if message.stage != RagStage.PARSE:
+        return STAGE_QUEUE[message.stage]
+    if message.source_size_bytes >= settings.rag_large_file_threshold_bytes:
+        return PARSE_LARGE_QUEUE
+    return PARSE_SMALL_QUEUE

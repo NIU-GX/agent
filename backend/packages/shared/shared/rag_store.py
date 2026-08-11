@@ -76,6 +76,8 @@ class IngestStageRunRow(Base):
     attempt: Mapped[int] = mapped_column(Integer, default=0)
     payload_ref: Mapped[str] = mapped_column(String(1024), nullable=False)
     content_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    source_size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    options_json: Mapped[str] = mapped_column(Text, default="{}")
     lease_until: Mapped[Any | None] = mapped_column(DateTime(timezone=True), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_at: Mapped[Any] = mapped_column(DateTime(timezone=True), default=_utcnow)
@@ -285,9 +287,17 @@ class ProductionRagStore:
                     raise PermissionError("knowledge base write denied")
 
     async def create_document_with_outbox(
-        self, *, tenant_id: str, kb_id: str, filename: str, blob_key: str
+        self,
+        *,
+        tenant_id: str,
+        kb_id: str,
+        filename: str,
+        blob_key: str,
+        source_size_bytes: int = 0,
+        options: dict[str, Any] | None = None,
     ) -> dict[str, str]:
         doc_id, version_id, run_id, event_id = (str(uuid4()) for _ in range(4))
+        options_json = json.dumps(options or {})
         payload = {
             "job_id": run_id,
             "doc_id": doc_id,
@@ -298,6 +308,8 @@ class ProductionRagStore:
             "tenant_id": tenant_id,
             "kb_id": kb_id,
             "outbox_event_id": event_id,
+            "source_size_bytes": source_size_bytes,
+            "options": options or {},
         }
         async with self.db.session() as session:
             session.add(
@@ -324,13 +336,15 @@ class ProductionRagStore:
                     document_version_id=version_id,
                     stage=RagStage.PARSE.value,
                     payload_ref=blob_key,
+                    source_size_bytes=source_size_bytes,
+                    options_json=options_json,
                 )
             )
             session.add(OutboxEventRow(id=event_id, topic="rag.parse", payload_json=json.dumps(payload)))
             await session.commit()
         return {"doc_id": doc_id, "version_id": version_id, "job_id": run_id}
 
-    async def claim_stage(self, run_id: str) -> dict[str, Any] | None:
+    async def claim_stage(self, run_id: str, *, lease_seconds: int | None = None) -> dict[str, Any] | None:
         now = _utcnow()
         async with self.db.session() as session:
             row = await session.get(IngestStageRunRow, run_id, with_for_update=True)
@@ -340,7 +354,9 @@ class ProductionRagStore:
                 return None
             row.status = "processing"
             row.attempt += 1
-            row.lease_until = now + timedelta(seconds=settings.rag_stage_lease_seconds)
+            row.lease_until = now + timedelta(
+                seconds=lease_seconds or settings.rag_stage_lease_seconds
+            )
             row.updated_at = now
             await session.commit()
             return {
@@ -394,6 +410,8 @@ class ProductionRagStore:
                         stage=next_stage.value,
                         payload_ref=payload_ref,
                         content_hash=content_hash,
+                        source_size_bytes=run.source_size_bytes,
+                        options_json=run.options_json,
                     )
                 )
                 event = {
@@ -407,6 +425,8 @@ class ProductionRagStore:
                     "kb_id": version.kb_id,
                     "content_hash": content_hash,
                     "outbox_event_id": event_id,
+                    "source_size_bytes": run.source_size_bytes,
+                    "options": json.loads(run.options_json or "{}"),
                 }
                 session.add(OutboxEventRow(id=event_id, topic=f"rag.{next_stage.value}", payload_json=json.dumps(event)))
                 doc.status = {
@@ -477,6 +497,9 @@ class ProductionRagStore:
                     version.status = DocumentStatus.FAILED.value
             else:
                 event_id = str(uuid4())
+                version = await session.get(DocumentVersionRow, run.document_version_id)
+                if version is None:
+                    raise RuntimeError("document version not found")
                 payload = {
                     "job_id": run.id,
                     "doc_id": run.document_id,
@@ -485,7 +508,11 @@ class ProductionRagStore:
                     "payload_ref": run.payload_ref,
                     "attempt": run.attempt,
                     "content_hash": run.content_hash,
+                    "tenant_id": version.tenant_id,
+                    "kb_id": version.kb_id,
                     "outbox_event_id": event_id,
+                    "source_size_bytes": run.source_size_bytes,
+                    "options": json.loads(run.options_json or "{}"),
                 }
                 session.add(OutboxEventRow(id=event_id, topic=f"rag.{run.stage}", payload_json=json.dumps(payload)))
             await session.commit()
@@ -540,6 +567,8 @@ class ProductionRagStore:
                             "tenant_id": version.tenant_id,
                             "kb_id": version.kb_id,
                             "outbox_event_id": event_id,
+                            "source_size_bytes": run.source_size_bytes,
+                            "options": json.loads(run.options_json or "{}"),
                         }
                     ),
                 )

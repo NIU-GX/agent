@@ -63,6 +63,12 @@ class Settings(BaseSettings):
     rag_max_docx_uncompressed_bytes: int = 100 * 1024 * 1024
     rag_max_docx_compression_ratio: int = 100
     rag_parser_timeout_seconds: int = 90
+    rag_large_parser_timeout_seconds: int = 1_800
+    rag_large_stage_lease_seconds: int = 2_100
+    rag_large_file_threshold_bytes: int = 8 * 1024 * 1024
+    rag_large_consumer_timeout_ms: int = 2_400_000
+    rag_mineru_api_url: str = ""
+    rag_mineru_timeout_seconds: int = 1_800
     rag_stage_lease_seconds: int = 300
     rag_outbox_batch_size: int = 100
     rag_relevance_threshold: float = 0.35
