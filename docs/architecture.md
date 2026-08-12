@@ -127,7 +127,7 @@ flowchart LR
 
 1. **CoT**：检索一次后显式推理；可附带预激活 Skill 正文
 2. **ReAct**：Thought→Action→Observation；元工具 + 渐进解锁；`max_iterations` + 重复工具检测
-3. **Plan-and-Execute**：先计划后执行；可 HITL；executor 走 `ToolRegistry.call` 与当前 unlocked
+3. **Plan-and-Execute**：Planner 生成带 `depends_on` 的任务 DAG；依赖满足的 executor 用 LangGraph `Send` 并行执行，完成后解锁后继任务；可 HITL；executor 走 `ToolRegistry.call` 与当前 unlocked
 4. **Multi-Agent**：Supervisor 用 LangGraph `Send` **并行 fan-out** 到 `rag` / `web` / `calc` 专员（按路由子集）→ 等待齐后 **fan-in** Synthesizer → Critic；SSE 发 `agent_start` / `agent_end`
 
 企业可控：限步、checkpoint、HITL、SSE 可观测、Critic、能力路由。

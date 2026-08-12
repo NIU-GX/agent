@@ -116,7 +116,7 @@ cd frontend && npm install && npm run dev
 |----------|------|
 | `cot` | Chain-of-Thought |
 | `react` | Reason + Act（默认；元工具 + 渐进解锁） |
-| `plan_execute` | 先规划再逐步执行（可 HITL） |
+| `plan_execute` | 先规划为依赖 DAG，再并行执行就绪任务（可 HITL） |
 | `multi_agent` | Supervisor + rag/web/calc 专员汇总 |
 | `auto` | 能力路由自动选择策略 / RAG / 联网 / Skills |
 

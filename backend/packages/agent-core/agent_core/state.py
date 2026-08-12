@@ -27,6 +27,13 @@ class AgentState(TypedDict, total=False):
     retrieval_scope: dict[str, Any]
     thoughts: Annotated[list[str], merge_lists]
     plan_steps: list[str]
+    # Plan-and-Execute DAG：任务定义由 planner 一次性写入；各执行分支仅写自己的结果分片。
+    plan_tasks: dict[str, dict[str, Any]]
+    current_plan_task: str | None
+    plan_completed: Annotated[list[str], merge_lists]
+    plan_results: Annotated[dict[str, dict[str, Any]], merge_dicts]
+    plan_context_parts: Annotated[dict[str, str], merge_dicts]
+    plan_citation_parts: Annotated[dict[str, list[Any]], merge_dicts]
     current_step: int
     iterations: int
     pending_tool: str | None
