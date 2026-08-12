@@ -16,6 +16,7 @@ from app.api.v1 import (
     prompts,
     skills,
     tools,
+    voice,
 )
 
 router = APIRouter()
@@ -30,3 +31,4 @@ router.include_router(prompts.router)
 router.include_router(tools.router)
 router.include_router(skills.router)
 router.include_router(mcp_servers.router)
+router.include_router(voice.router, tags=["voice"])

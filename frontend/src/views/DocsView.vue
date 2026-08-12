@@ -15,6 +15,16 @@
         <el-table-column prop="filename" label="文件名" min-width="180" />
         <el-table-column prop="status" label="状态" width="120" />
         <el-table-column prop="chunk_count" label="Chunks" width="100" />
+        <el-table-column label="审核" width="110">
+          <template #default="scope">
+            <el-button
+              v-if="scope.row.status === 'awaiting_review' && scope.row.version_id"
+              size="small"
+              type="primary"
+              @click="publish(scope.row.version_id)"
+            >发布</el-button>
+          </template>
+        </el-table-column>
         <el-table-column prop="id" label="ID" min-width="240" />
       </el-table>
     </div>
@@ -24,7 +34,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import type { UploadRequestOptions } from 'element-plus'
-import { listDocuments, uploadDocument, type DocumentItem } from '../api/documents'
+import { listDocuments, publishMediaDocument, uploadDocument, type DocumentItem } from '../api/documents'
 
 const docs = ref<DocumentItem[]>([])
 
@@ -41,6 +51,11 @@ async function upload(opt: UploadRequestOptions) {
   } catch (e) {
     opt.onError?.(e as any)
   }
+}
+
+async function publish(versionId: string) {
+  await publishMediaDocument(versionId)
+  await refresh()
 }
 
 onMounted(refresh)

@@ -25,11 +25,44 @@ class MinioObjectStore:
         )
         self.bucket = settings.minio_bucket
         self._ensure_bucket()
+        self._ensure_chat_voice_lifecycle()
 
     def _ensure_bucket(self) -> None:
         if not self.client.bucket_exists(self.bucket):
             self.client.make_bucket(self.bucket)
             logger.info("created minio bucket=%s", self.bucket)
+
+    def _ensure_chat_voice_lifecycle(self) -> None:
+        """Raw Chat recordings expire while persistent transcript audit text remains."""
+        from minio.commonconfig import ENABLED, Filter
+        from minio.lifecycleconfig import Expiration, LifecycleConfig, Rule
+
+        try:
+            try:
+                existing = self.client.get_bucket_lifecycle(self.bucket)
+                rules = [
+                    rule
+                    for rule in existing.rules
+                    if rule.rule_id != "expire-chat-voice-recordings"
+                ]
+            except Exception:  # noqa: BLE001
+                rules = []
+            rules.append(
+                Rule(
+                    ENABLED,
+                    rule_filter=Filter(prefix="voice/chat/"),
+                    rule_id="expire-chat-voice-recordings",
+                    expiration=Expiration(days=settings.voice_transcript_retention_days),
+                )
+            )
+            config = LifecycleConfig(
+                rules
+            )
+            self.client.set_bucket_lifecycle(self.bucket, config)
+        except Exception as exc:  # noqa: BLE001
+            # Storage permission varies by deployment. The app remains available, but
+            # operators receive a concrete warning before recordings accumulate.
+            logger.warning("unable to configure Chat voice lifecycle: %s", exc)
 
     async def get_bytes(self, key: str) -> bytes:
         return await asyncio.to_thread(self._get_bytes, key)

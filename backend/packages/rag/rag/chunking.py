@@ -131,6 +131,11 @@ async def chunk_document(
     model_segmenter: ModelSegmenter | None = None,
 ) -> list[Chunk]:
     """父块供上下文回填，子块供向量召回；所有子块保留前后双向冗余。"""
+    media_segments = (
+        parsed.metadata.get("transcript_segments") if isinstance(parsed.metadata, dict) else None
+    )
+    if isinstance(media_segments, list) and media_segments:
+        return _media_chunks(parsed, media_segments)
     parent_options = options.model_copy(update={"child_size": options.parent_size})
     parents = await split_by_strategy(
         parsed.text,
@@ -179,6 +184,42 @@ async def chunk_document(
                     },
                 )
             )
+    return results
+
+
+def _media_chunks(parsed: ParsedDocument, segments: list[dict[str, Any]]) -> list[Chunk]:
+    """Keep ASR sentence timing through parent/child chunks for playable citations."""
+    results: list[Chunk] = []
+    for index, segment in enumerate(segments):
+        text = str(segment.get("text") or "").strip()
+        if not text:
+            continue
+        start_ms, end_ms = int(segment.get("start_ms") or 0), int(segment.get("end_ms") or 0)
+        parent_id = str(uuid.uuid4())
+        metadata = {
+            **parsed.metadata,
+            "filename": parsed.filename,
+            "source": parsed.filename,
+            "media": {"start_ms": start_ms, "end_ms": end_ms},
+            "parent_index": index,
+        }
+        results.append(
+            Chunk(
+                chunk_id=parent_id,
+                doc_id=parsed.doc_id,
+                text=text,
+                metadata={**metadata, "kind": "parent"},
+            )
+        )
+        results.append(
+            Chunk(
+                chunk_id=str(uuid.uuid4()),
+                doc_id=parsed.doc_id,
+                parent_id=parent_id,
+                text=text,
+                metadata={**metadata, "kind": "child", "child_index": 0},
+            )
+        )
     return results
 
 

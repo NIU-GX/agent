@@ -19,6 +19,16 @@ data:
   RAG_LARGE_CONSUMER_TIMEOUT_MS: {{ .Values.env.RAG_LARGE_CONSUMER_TIMEOUT_MS | quote }}
   RAG_MINERU_API_URL: {{ .Values.env.RAG_MINERU_API_URL | quote }}
   RAG_MINERU_TIMEOUT_SECONDS: {{ .Values.env.RAG_MINERU_TIMEOUT_SECONDS | quote }}
+  VOICE_PROVIDER: {{ .Values.env.VOICE_PROVIDER | quote }}
+  DASHSCOPE_BASE_URL: {{ .Values.env.DASHSCOPE_BASE_URL | quote }}
+  VOICE_ASR_MODEL: {{ .Values.env.VOICE_ASR_MODEL | quote }}
+  VOICE_TTS_MODEL: {{ .Values.env.VOICE_TTS_MODEL | quote }}
+  VOICE_DEFAULT_VOICE: {{ .Values.env.VOICE_DEFAULT_VOICE | quote }}
+  VOICE_ALLOWED_VOICES: {{ .Values.env.VOICE_ALLOWED_VOICES | quote }}
+  VOICE_CHAT_MAX_UPLOAD_BYTES: {{ .Values.env.VOICE_CHAT_MAX_UPLOAD_BYTES | quote }}
+  VOICE_CHAT_MAX_DURATION_SECONDS: {{ .Values.env.VOICE_CHAT_MAX_DURATION_SECONDS | quote }}
+  VOICE_KB_MAX_UPLOAD_BYTES: {{ .Values.env.VOICE_KB_MAX_UPLOAD_BYTES | quote }}
+  VOICE_KB_MAX_DURATION_SECONDS: {{ .Values.env.VOICE_KB_MAX_DURATION_SECONDS | quote }}
   POSTGRES_HOST: {{ .Values.env.POSTGRES_HOST | quote }}
   LLM_BASE_URL: {{ .Values.env.LLM_BASE_URL | default (printf "http://%s-litellm:4000" .Release.Name) | quote }}
   LLM_CHAT_MODEL: {{ .Values.env.LLM_CHAT_MODEL | default "gpt-4o-mini" | quote }}
@@ -39,3 +49,4 @@ stringData:
   ANTHROPIC_API_KEY: {{ .Values.secrets.ANTHROPIC_API_KEY | quote }}
   POSTGRES_PASSWORD: {{ .Values.secrets.POSTGRES_PASSWORD | quote }}
   API_KEY_PEPPER: {{ .Values.secrets.API_KEY_PEPPER | default "change-me" | quote }}
+  DASHSCOPE_API_KEY: {{ .Values.secrets.DASHSCOPE_API_KEY | quote }}

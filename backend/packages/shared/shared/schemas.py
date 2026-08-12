@@ -41,6 +41,11 @@ class RagStage(str, Enum):
     INDEX = "index"
 
 
+class MediaPublishMode(str, Enum):
+    AUTO = "auto"
+    MANUAL = "manual"
+
+
 class ChatRequest(BaseModel):
     """对话请求。"""
 
@@ -66,6 +71,7 @@ class ChatRequest(BaseModel):
 
 class KnowledgeBaseCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=256)
+    media_publish_mode: MediaPublishMode = MediaPublishMode.AUTO
 
 
 class Citation(BaseModel):
@@ -89,6 +95,24 @@ class ChatEvent(BaseModel):
         ),
     )
     data: dict[str, Any] = Field(default_factory=dict)
+
+
+class VoiceSynthesisRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=20_000)
+    voice: str | None = None
+
+
+class VoiceTranscriptOut(BaseModel):
+    transcript_id: str
+    text: str
+    duration_ms: int = 0
+    segments: list[dict[str, Any]] = Field(default_factory=list)
+    model: str | None = None
+
+
+class VoiceOptionsOut(BaseModel):
+    default_voice: str
+    voices: list[str]
 
 
 class AgentRunOut(BaseModel):

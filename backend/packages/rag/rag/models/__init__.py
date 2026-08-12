@@ -16,6 +16,7 @@ class ParseMode(str, Enum):
     TEXT = "text"
     MULTIMODAL = "multimodal"
     OCR = "ocr"
+    MEDIA = "media"
 
 
 class ChunkStrategy(str, Enum):

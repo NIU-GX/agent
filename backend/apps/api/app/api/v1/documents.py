@@ -5,21 +5,51 @@ from __future__ import annotations
 from pathlib import PurePath
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import Response
 
-from rag.models import ChunkOptions, ChunkStrategy, EmbeddingOptions, IngestOptions, ParseMode, ParseOptions
+from rag.models import (
+    ChunkOptions,
+    ChunkStrategy,
+    EmbeddingOptions,
+    IngestOptions,
+    ParseMode,
+    ParseOptions,
+)
+from voice.media import MEDIA_SUFFIXES, probe_duration
 
 from shared.config import settings
 from shared.rag_store import Principal
 from shared.schemas import DocumentStatus
 
 from app.core.security import require_principal
+from app.core.media_response import media_response
 
 router = APIRouter()
 
 
 _ALLOWED_SUFFIXES = {
-    ".md", ".txt", ".json", ".csv", ".log", ".html", ".htm", ".pdf", ".docx",
-    ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff",
+    ".md",
+    ".txt",
+    ".json",
+    ".csv",
+    ".log",
+    ".html",
+    ".htm",
+    ".pdf",
+    ".docx",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".bmp",
+    ".tiff",
+    ".webm",
+    ".mp3",
+    ".wav",
+    ".m4a",
+    ".aac",
+    ".mp4",
+    ".mov",
 }
 
 
@@ -29,11 +59,16 @@ async def _validate_upload(file: UploadFile) -> tuple[str, int]:
     if suffix not in _ALLOWED_SUFFIXES:
         raise HTTPException(status_code=415, detail="unsupported file type")
     total, head = 0, b""
+    max_bytes = (
+        settings.voice_kb_max_upload_bytes
+        if suffix in MEDIA_SUFFIXES
+        else settings.rag_max_upload_bytes
+    )
     while chunk := await file.read(1024 * 1024):
         total += len(chunk)
         if len(head) < 4096:
             head += chunk[: 4096 - len(head)]
-        if total > settings.rag_max_upload_bytes:
+        if total > max_bytes:
             raise HTTPException(status_code=413, detail="file exceeds upload limit")
     if total == 0:
         raise HTTPException(status_code=400, detail="empty file")
@@ -42,6 +77,15 @@ async def _validate_upload(file: UploadFile) -> tuple[str, int]:
     if suffix == ".docx" and not head.startswith(b"PK"):
         raise HTTPException(status_code=415, detail="invalid docx signature")
     await file.seek(0)
+    if suffix in MEDIA_SUFFIXES:
+        raw = await file.read()
+        try:
+            duration = await probe_duration(raw, filename)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=415, detail="invalid media") from exc
+        if duration > settings.voice_kb_max_duration_seconds:
+            raise HTTPException(status_code=413, detail="media exceeds duration limit")
+        await file.seek(0)
     return filename, total
 
 
@@ -63,7 +107,9 @@ async def _upload_document(
     if put_file:
         await put_file(key, file.file, size, file.content_type or "application/octet-stream")
     else:
-        await container.object_store.put_bytes(key, await file.read(), file.content_type or "application/octet-stream")
+        await container.object_store.put_bytes(
+            key, await file.read(), file.content_type or "application/octet-stream"
+        )
     record = await container.rag_store.create_document_with_outbox(
         tenant_id=principal.tenant_id,
         kb_id=kb_id,
@@ -90,6 +136,9 @@ async def upload_document(
     embedding_model: str | None = Form(default=None),
     principal: Principal = Depends(require_principal),
 ):
+    filename_hint = PurePath(file.filename or "").suffix.lower()
+    if filename_hint in MEDIA_SUFFIXES and parse_mode == ParseMode.TEXT:
+        parse_mode = ParseMode.MEDIA
     options = IngestOptions(
         parse=ParseOptions(mode=parse_mode, language=parse_language),
         chunk=ChunkOptions(
@@ -108,7 +157,9 @@ async def upload_document(
 
 @router.post("/documents", deprecated=True)
 async def upload_legacy_document(
-    request: Request, file: UploadFile = File(...), principal: Principal = Depends(require_principal)
+    request: Request,
+    file: UploadFile = File(...),
+    principal: Principal = Depends(require_principal),
 ):
     """迁移期兼容入口，写入 legacy KB；新客户端必须使用 KB 路径。"""
     if principal.tenant_id != settings.legacy_tenant_id:
@@ -122,9 +173,52 @@ async def upload_legacy_document(
     )
 
 
+@router.post("/documents/{version_id}/publish")
+async def publish_media_document(
+    version_id: str, request: Request, principal: Principal = Depends(require_principal)
+):
+    try:
+        await request.app.state.container.rag_store.publish_media_version(principal, version_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"version_id": version_id, "status": "ready"}
+
+
+@router.get("/documents/{version_id}/media")
+async def document_media(
+    version_id: str, request: Request, principal: Principal = Depends(require_principal)
+):
+    item = await request.app.state.container.rag_store.media_object_for_version(
+        principal, version_id
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="media document not found")
+    suffix = PurePath(item["filename"]).suffix.lower()
+    if suffix not in MEDIA_SUFFIXES:
+        raise HTTPException(status_code=415, detail="document is not media")
+    raw = await request.app.state.container.object_store.get_bytes(item["object_key"])
+    types = {
+        ".webm": "audio/webm",
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+        ".m4a": "audio/mp4",
+        ".aac": "audio/aac",
+        ".mp4": "video/mp4",
+        ".mov": "video/quicktime",
+    }
+    return media_response(request, raw, types.get(suffix, "application/octet-stream"))
+
+
 @router.get("/documents")
 async def list_documents(request: Request, principal: Principal = Depends(require_principal)):
-    kb_ids = {item["id"] for item in await request.app.state.container.rag_store.list_knowledge_bases(principal)}
+    kb_ids = {
+        item["id"]
+        for item in await request.app.state.container.rag_store.list_knowledge_bases(principal)
+    }
     items = await request.app.state.container.rag_store.list_documents_for_scope(principal, kb_ids)
     return {"items": items}
 
@@ -138,7 +232,9 @@ async def get_job(job_id: str, request: Request, principal: Principal = Depends(
 
 
 @router.post("/jobs/{job_id}/replay", status_code=202)
-async def replay_job(job_id: str, request: Request, principal: Principal = Depends(require_principal)):
+async def replay_job(
+    job_id: str, request: Request, principal: Principal = Depends(require_principal)
+):
     try:
         await request.app.state.container.rag_store.replay_failed_stage(principal, job_id)
     except LookupError as exc:

@@ -14,7 +14,12 @@ from agent_core.tools import ToolRegistry
 from llm_gateway import LLMGateway, build_rate_limiter
 from rag.mq import RagPublisher, declare_topology
 from rag.retrieve import RetrievalScope, RetrieveService
-from rag.store import InMemoryVectorStore, MinioObjectStore, MilvusVectorStore, OpenSearchLexicalStore
+from rag.store import (
+    InMemoryVectorStore,
+    MinioObjectStore,
+    MilvusVectorStore,
+    OpenSearchLexicalStore,
+)
 from rag.retrieve.reranker import HttpReranker
 from shared.config import settings
 from shared.db import Database, PostgresStatusStore, PostgresUsageRecorder
@@ -25,6 +30,8 @@ from shared.prompt_store import PromptStore
 from shared.run_store import AgentRunStore
 from shared.skill_store import SkillStore
 from shared.tool_store import ToolStore
+from shared.voice_store import VoiceTranscriptStore
+from voice import build_voice_service
 
 from app.core.capability_bridge import CapabilitySync
 from app.core.prompt_bridge import PromptStoreProvider
@@ -52,6 +59,8 @@ class AppState:
     rag_store: ProductionRagStore
     rabbit_conn: aio_pika.RobustConnection | None = None
     publisher: RagPublisher | None = None
+    voice: Any = None
+    voice_transcripts: VoiceTranscriptStore | None = None
 
     async def aclose(self) -> None:
         await self.llm.aclose()
@@ -156,6 +165,8 @@ async def get_app_state() -> AppState:
     await mcp_store.ensure_defaults(McpStore.parse_servers_json(settings.mcp_servers_json))
 
     usage = PostgresUsageRecorder(db)
+    voice = build_voice_service()
+    voice_transcripts = VoiceTranscriptStore(db)
     rate_limiter = await build_rate_limiter()
     llm = LLMGateway(rate_limiter=rate_limiter, usage_recorder=usage)
 
@@ -165,13 +176,19 @@ async def get_app_state() -> AppState:
     class _Dense:
         async def search(self, vector, top_k, *, scope=None):
             return await vector_store.search(
-                vector, top_k, tenant_id=getattr(scope, "tenant_id", None), kb_ids=set(getattr(scope, "kb_ids", set()))
+                vector,
+                top_k,
+                tenant_id=getattr(scope, "tenant_id", None),
+                kb_ids=set(getattr(scope, "kb_ids", set())),
             )
 
     class _Sparse:
         async def search(self, sparse, top_k, *, scope=None):
             return await vector_store.sparse_search(
-                sparse, top_k, tenant_id=getattr(scope, "tenant_id", None), kb_ids=set(getattr(scope, "kb_ids", set()))
+                sparse,
+                top_k,
+                tenant_id=getattr(scope, "tenant_id", None),
+                kb_ids=set(getattr(scope, "kb_ids", set())),
             )
 
     class _Parents:
@@ -209,9 +226,7 @@ async def get_app_state() -> AppState:
         mcp_store=mcp_store,
     )
     await capability_sync.sync_all()
-    agent = AgentRuntime(
-        llm=llm, tools=tools, skills=skills, prompt_provider=prompt_provider
-    )
+    agent = AgentRuntime(llm=llm, tools=tools, skills=skills, prompt_provider=prompt_provider)
     await agent.setup_checkpointer()
 
     publisher = None
@@ -244,5 +259,7 @@ async def get_app_state() -> AppState:
         rag_store=rag_store,
         rabbit_conn=rabbit_conn,
         publisher=publisher,
+        voice=voice,
+        voice_transcripts=voice_transcripts,
     )
     return _STATE

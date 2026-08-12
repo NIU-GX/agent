@@ -2,9 +2,10 @@
   <div class="chat">
     <div class="thread" ref="threadRef">
       <div v-if="!hasTurn" class="welcome">
-        <div class="welcome-mark">A</div>
-        <h1>有什么可以帮忙的？</h1>
-        <p>基于企业知识库与工具链回答。输入 <code>/</code> 可选择 Skill。</p>
+        <div class="welcome-mark" aria-hidden="true">A</div>
+        <p class="welcome-kicker">Agent Platform</p>
+        <h1>今天想一起解决什么？</h1>
+        <p>从企业知识、公开信息或一段语音开始。</p>
         <div class="suggestions">
           <button
             v-for="s in suggestions"
@@ -68,6 +69,17 @@
           <div class="avatar">A</div>
           <div class="content">
             <div v-if="answer" class="prose">{{ answer }}</div>
+            <div v-if="answer && !loading" class="answer-actions">
+              <button type="button" class="answer-action" :disabled="speaking" title="朗读回答" @click="playAnswer">
+                {{ speaking ? '正在合成' : '朗读' }}
+              </button>
+              <label v-if="voiceOptions.length" class="voice-picker">
+                <span>音色</span>
+                <select v-model="selectedVoice" aria-label="播报音色">
+                  <option v-for="voice in voiceOptions" :key="voice" :value="voice">{{ voice }}</option>
+                </select>
+              </label>
+            </div>
             <div v-else class="typing">
               <span /><span /><span />
             </div>
@@ -78,6 +90,11 @@
 
     <div class="dock">
       <div class="composer">
+        <div v-if="recording || transcribing" class="voice-status" :class="{ recording }">
+          <span class="voice-pulse" aria-hidden="true" />
+          <span>{{ recording ? '正在录音' : '正在将语音转换为文字…' }}</span>
+          <button v-if="recording" type="button" class="voice-cancel" @click="cancelVoiceInput">取消</button>
+        </div>
         <div v-if="selectedSkills.length" class="skill-chips">
           <button
             v-for="name in selectedSkills"
@@ -122,55 +139,67 @@
           />
         </div>
         <div class="composer-bar">
-          <div class="tools">
-            <div class="seg" role="group" aria-label="策略">
-              <button
-                v-for="opt in strategyOptions"
-                :key="opt.value"
-                type="button"
-                class="seg-item"
-                :class="{ on: strategy === opt.value }"
-                @click="strategy = opt.value"
-              >
-                {{ opt.label }}
-              </button>
-            </div>
+          <div class="tools" @click.stop>
             <button
               type="button"
-              class="tool-btn"
+              class="composer-tool"
               :class="{ on: slashOpen || selectedSkills.length > 0 }"
-              title="输入 / 也可唤起"
+              title="添加技能"
               @click.stop="openSlashFromButton"
             >
-              /
+              <span aria-hidden="true">＋</span><span>技能</span>
             </button>
-            <div class="seg" role="group" aria-label="RAG">
-              <button
-                v-for="opt in ragOptions"
-                :key="opt.value"
-                type="button"
-                class="seg-item"
-                :class="{ on: enableRag === opt.value }"
-                :title="opt.title"
-                @click="enableRag = opt.value"
-              >
-                {{ opt.label }}
-              </button>
+            <button
+              type="button"
+              class="composer-tool settings-trigger"
+              :class="{ on: settingsOpen }"
+              title="对话偏好"
+              @click="settingsOpen = !settingsOpen"
+            >
+              <span aria-hidden="true">☷</span><span>{{ preferenceLabel }}</span>
+            </button>
+            <div v-if="settingsOpen" class="settings-pop">
+              <div class="settings-section">
+                <span class="settings-label">回答方式</span>
+                <div class="settings-options" role="group" aria-label="策略">
+                  <button
+                    v-for="opt in strategyOptions"
+                    :key="opt.value"
+                    type="button"
+                    :class="{ on: strategy === opt.value }"
+                    @click="strategy = opt.value"
+                  >{{ opt.label }}</button>
+                </div>
+              </div>
+              <div class="settings-section">
+                <span class="settings-label">知识库</span>
+                <div class="settings-options" role="group" aria-label="RAG">
+                  <button
+                    v-for="opt in ragOptions"
+                    :key="String(opt.value)"
+                    type="button"
+                    :class="{ on: enableRag === opt.value }"
+                    @click="enableRag = opt.value"
+                  >{{ opt.label }}</button>
+                </div>
+              </div>
             </div>
           </div>
           <button
             type="button"
-            class="send"
-            :disabled="loading || !message.trim()"
-            :aria-busy="loading"
-            @click="send"
+            class="send primary-action"
+            :class="{ 'is-voice': !message.trim() && !recording && !transcribing, 'is-cancel': transcribing }"
+            :disabled="loading"
+            :aria-busy="loading || transcribing"
+            :title="primaryActionTitle"
+            @click="handlePrimaryAction"
           >
-            {{ loading ? '…' : '↑' }}
+            {{ primaryActionLabel }}
           </button>
         </div>
       </div>
       <p class="hint">
-        <span>Enter 发送 · / 选择 Skill · Shift+Enter 换行</span>
+        <span>输入文字后发送 · 空输入可语音提问</span>
         <span v-if="sessionId" class="session-id">{{ shortId }}</span>
       </p>
     </div>
@@ -179,11 +208,15 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { fetchSkills, type SkillCatalogItem } from '../api/capabilities'
 import { resumeChat, streamChat, type ChatEvent } from '../api/chat'
+import { getVoiceOptions, synthesizeSpeech, transcribeAudio } from '../api/voice'
+import { findChatHistory, newChatNonce, upsertChatHistory } from '../state/chatHistory'
 
 type ActivityItem = { kind: string; summary: string; href?: string }
 
+const route = useRoute()
 const strategy = ref('auto')
 /** null = Auto（由意图路由决定）；true/false = 手动覆盖 */
 const enableRag = ref<boolean | null>(null)
@@ -199,10 +232,21 @@ const skillOptions = ref<SkillCatalogItem[]>([])
 const skillsLoadError = ref('')
 const selectedSkills = ref<string[]>([])
 const showActivity = ref(false)
+const settingsOpen = ref(false)
 const slashOpen = ref(false)
 const slashIndex = ref(0)
 const threadRef = ref<HTMLElement | null>(null)
 const inputRef = ref<HTMLTextAreaElement | null>(null)
+const voiceOptions = ref<string[]>([])
+const selectedVoice = ref(localStorage.getItem('voice') || '')
+const recording = ref(false)
+const transcribing = ref(false)
+const speaking = ref(false)
+let recorder: MediaRecorder | null = null
+let recordedChunks: Blob[] = []
+let playbackUrl: string | null = null
+let transcriptionAbortController: AbortController | null = null
+let discardRecording = false
 
 /** API 不可用时的本地兜底，保证 / 菜单仍可用 */
 const FALLBACK_SKILLS: SkillCatalogItem[] = [
@@ -285,10 +329,80 @@ const planSteps = computed(() => {
   const steps = pendingHitl.value?.plan_steps
   return Array.isArray(steps) ? (steps as string[]) : []
 })
+const preferenceLabel = computed(() => {
+  const rag = enableRag.value === true ? '知识库开' : enableRag.value === false ? '知识库关' : '自动'
+  return strategy.value === 'auto' ? rag : `${strategy.value} · ${rag}`
+})
+const primaryActionLabel = computed(() => {
+  if (loading.value) return '生成中'
+  if (transcribing.value) return '取消'
+  if (recording.value) return '完成'
+  return message.value.trim() ? '发送' : '语音'
+})
+const primaryActionTitle = computed(() => {
+  if (transcribing.value) return '取消语音转写'
+  if (recording.value) return '结束录音并转写'
+  return message.value.trim() ? '发送文字消息' : '开始语音输入'
+})
 
 function labelOf(kind: string) {
   return labels[kind] || kind
 }
+
+function persistCurrentSession() {
+  if (!sessionId.value || !lastQuestion.value) return
+  upsertChatHistory({
+    sessionId: sessionId.value,
+    question: lastQuestion.value,
+    answer: answer.value,
+  })
+}
+
+function resetConversation() {
+  message.value = ''
+  loading.value = false
+  answer.value = ''
+  sessionId.value = null
+  langfuseUrl.value = null
+  lastQuestion.value = ''
+  pendingHitl.value = null
+  activity.value = []
+  showActivity.value = false
+  slashOpen.value = false
+  settingsOpen.value = false
+  void nextTick(() => {
+    autoResize()
+    inputRef.value?.focus()
+  })
+}
+
+function restoreConversation(value: unknown) {
+  const id = typeof value === 'string' ? value : ''
+  if (!id) {
+    resetConversation()
+    return
+  }
+  const item = findChatHistory(id)
+  if (!item) {
+    resetConversation()
+    return
+  }
+  message.value = ''
+  loading.value = false
+  answer.value = item.answer
+  sessionId.value = item.sessionId
+  langfuseUrl.value = null
+  lastQuestion.value = item.question
+  pendingHitl.value = null
+  activity.value = []
+  showActivity.value = false
+  slashOpen.value = false
+  settingsOpen.value = false
+  void scrollBottom()
+}
+
+watch(() => route.query.session, restoreConversation, { immediate: true })
+watch(newChatNonce, () => resetConversation())
 
 function summarize(kind: string, data: Record<string, unknown> | string): string {
   if (typeof data === 'string') return data
@@ -443,8 +557,115 @@ function onKeydown(e: KeyboardEvent) {
 
 function onDocClick(e: MouseEvent) {
   const target = e.target as HTMLElement | null
-  if (!target?.closest('.composer')) slashOpen.value = false
+  if (!target?.closest('.composer')) {
+    slashOpen.value = false
+    settingsOpen.value = false
+  }
 }
+
+async function startRecording() {
+  if (recording.value || transcribing.value || loading.value) return
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    recordedChunks = []
+    discardRecording = false
+    const activeRecorder = new MediaRecorder(stream)
+    recorder = activeRecorder
+    activeRecorder.ondataavailable = (event) => {
+      if (event.data.size) recordedChunks.push(event.data)
+    }
+    activeRecorder.onstop = async () => {
+      recording.value = false
+      stream.getTracks().forEach((track) => track.stop())
+      if (discardRecording || !recordedChunks.length) {
+        discardRecording = false
+        recordedChunks = []
+        recorder = null
+        return
+      }
+      const type = activeRecorder.mimeType || 'audio/webm'
+      const blob = new Blob(recordedChunks, { type })
+      transcribing.value = true
+      const controller = new AbortController()
+      transcriptionAbortController = controller
+      try {
+        const result = await transcribeAudio(blob, 'recording.webm', sessionId.value, controller.signal)
+        message.value = result.text
+        await nextTick()
+        autoResize()
+        inputRef.value?.focus()
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          activity.value.push({ kind: 'error', summary: String(error) })
+          showActivity.value = true
+        }
+      } finally {
+        if (transcriptionAbortController === controller) {
+          transcriptionAbortController = null
+          transcribing.value = false
+        }
+        recordedChunks = []
+        if (recorder === activeRecorder) recorder = null
+      }
+    }
+    activeRecorder.start()
+    recording.value = true
+  } catch (error) {
+    activity.value.push({ kind: 'error', summary: `无法录音: ${String(error)}` })
+    showActivity.value = true
+  }
+}
+
+function finishRecording() {
+  if (recording.value && recorder?.state === 'recording') recorder.stop()
+}
+
+function cancelVoiceInput() {
+  if (recording.value && recorder?.state === 'recording') {
+    discardRecording = true
+    recorder.stop()
+    return
+  }
+  transcriptionAbortController?.abort()
+}
+
+function handlePrimaryAction() {
+  if (loading.value) return
+  if (transcribing.value) {
+    cancelVoiceInput()
+  } else if (recording.value) {
+    finishRecording()
+  } else if (message.value.trim()) {
+    void send()
+  } else {
+    void startRecording()
+  }
+}
+
+async function playAnswer() {
+  if (!answer.value || speaking.value) return
+  speaking.value = true
+  try {
+    const blob = await synthesizeSpeech(answer.value, selectedVoice.value || undefined)
+    if (playbackUrl) URL.revokeObjectURL(playbackUrl)
+    playbackUrl = URL.createObjectURL(blob)
+    const audio = new Audio(playbackUrl)
+    await new Promise<void>((resolve, reject) => {
+      audio.onended = () => resolve()
+      audio.onerror = () => reject(new Error('音频播放失败'))
+      void audio.play().catch(reject)
+    })
+  } catch (error) {
+    activity.value.push({ kind: 'error', summary: String(error) })
+    showActivity.value = true
+  } finally {
+    speaking.value = false
+  }
+}
+
+watch(selectedVoice, (value) => {
+  if (value) localStorage.setItem('voice', value)
+})
 
 function autoResize() {
   const el = inputRef.value
@@ -469,6 +690,7 @@ function handleEvent(ev: ChatEvent) {
     showActivity.value = true
   } else if (ev.type === 'strategy') {
     sessionId.value = String(ev.data.session_id || sessionId.value || '')
+    persistCurrentSession()
     rememberTrace(ev.data)
     activity.value.push({ kind: 'strategy', summary: summarize('strategy', ev.data) })
     if (langfuseUrl.value) {
@@ -487,6 +709,7 @@ function handleEvent(ev: ChatEvent) {
   } else if (ev.type === 'hitl') {
     pendingHitl.value = ev.data
     sessionId.value = String(ev.data.session_id || sessionId.value || '')
+    persistCurrentSession()
     rememberTrace(ev.data)
     activity.value.push({ kind: 'hitl', summary: '等待人工确认' })
   } else if (
@@ -505,6 +728,7 @@ function handleEvent(ev: ChatEvent) {
     answer.value = String(ev.data.answer || answer.value)
     if (ev.data.session_id) sessionId.value = String(ev.data.session_id)
     rememberTrace(ev.data)
+    persistCurrentSession()
   } else if (ev.type === 'error') {
     rememberTrace(ev.data)
     activity.value.push({ kind: 'error', summary: summarize('error', ev.data) })
@@ -525,6 +749,7 @@ async function send() {
   pendingHitl.value = null
   showActivity.value = false
   slashOpen.value = false
+  settingsOpen.value = false
   lastQuestion.value = payload
   message.value = ''
   void nextTick(autoResize)
@@ -532,6 +757,7 @@ async function send() {
     await streamChat(
       {
         message: payload,
+        session_id: sessionId.value || undefined,
         strategy: strategy.value,
         enable_rag: enableRag.value,
         skills: selectedSkills.value,
@@ -583,11 +809,24 @@ onMounted(async () => {
     skillOptions.value = FALLBACK_SKILLS
     skillsLoadError.value = '后端未连接，已使用本地 Skill 列表'
   }
+  try {
+    const options = await getVoiceOptions()
+    voiceOptions.value = options.voices
+    if (!voiceOptions.value.includes(selectedVoice.value)) selectedVoice.value = options.default_voice
+  } catch {
+    voiceOptions.value = []
+  }
   inputRef.value?.focus()
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('click', onDocClick)
+  if (recorder?.state === 'recording') {
+    discardRecording = true
+    recorder.stop()
+  }
+  transcriptionAbortController?.abort()
+  if (playbackUrl) URL.revokeObjectURL(playbackUrl)
 })
 </script>
 
@@ -613,7 +852,7 @@ onBeforeUnmount(() => {
 .welcome {
   max-width: var(--chat-width);
   margin: 0 auto;
-  padding: 12vh 24px 40px;
+  padding: 16vh 24px 48px;
   text-align: center;
 }
 
@@ -623,18 +862,27 @@ onBeforeUnmount(() => {
   margin: 0 auto 18px;
   display: grid;
   place-items: center;
-  border-radius: 14px;
-  background: var(--ink);
-  color: #f5f5f4;
+  border-radius: 16px;
+  background: var(--accent);
+  color: #fff;
   font-family: var(--font-display);
   font-size: 1.4rem;
   font-weight: 600;
 }
 
+.welcome-kicker {
+  margin: 0 0 12px !important;
+  color: var(--accent) !important;
+  font-size: 0.76rem !important;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
 .welcome h1 {
   margin: 0 0 10px;
   font-family: var(--font-display);
-  font-size: clamp(1.6rem, 3vw, 2.1rem);
+  font-size: clamp(1.8rem, 3vw, 2.4rem);
   font-weight: 600;
   letter-spacing: -0.03em;
   color: var(--ink);
@@ -667,14 +915,14 @@ onBeforeUnmount(() => {
   border: 1px solid var(--line);
   background: rgba(252, 252, 251, 0.9);
   color: var(--ink-soft);
-  border-radius: 12px;
+  border-radius: 8px;
   padding: 10px 14px;
   font: inherit;
   font-size: 0.88rem;
   line-height: 1.35;
   cursor: pointer;
   text-align: left;
-  max-width: 280px;
+  max-width: 300px;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 
@@ -699,11 +947,11 @@ onBeforeUnmount(() => {
 }
 
 .msg.user .bubble {
-  max-width: 85%;
-  padding: 12px 16px;
-  border-radius: 18px 18px 6px 18px;
-  background: var(--ink);
-  color: #f5f5f4;
+  max-width: 82%;
+  padding: 11px 14px;
+  border-radius: 12px 12px 3px 12px;
+  background: var(--accent);
+  color: #fff;
   font-size: 0.98rem;
   line-height: 1.55;
   white-space: pre-wrap;
@@ -719,7 +967,7 @@ onBeforeUnmount(() => {
 .avatar {
   width: 32px;
   height: 32px;
-  border-radius: 10px;
+  border-radius: 50%;
   display: grid;
   place-items: center;
   background: var(--accent-wash);
@@ -730,11 +978,47 @@ onBeforeUnmount(() => {
 }
 
 .prose {
-  font-size: 1.02rem;
-  line-height: 1.75;
+  font-size: 1rem;
+  line-height: 1.8;
   color: var(--ink);
   white-space: pre-wrap;
   padding-top: 4px;
+}
+
+.answer-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 14px;
+}
+
+.answer-action,
+.voice-picker {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink-soft);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+
+.voice-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+
+.voice-picker select {
+  border: 0;
+  background: transparent;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 0.76rem;
+  outline: none;
 }
 
 .typing {
@@ -912,7 +1196,7 @@ onBeforeUnmount(() => {
 
 .dock {
   flex-shrink: 0;
-  padding: 10px 20px 18px;
+  padding: 12px 20px 18px;
   background: linear-gradient(180deg, transparent, rgba(243, 244, 246, 0.9) 28%);
 }
 
@@ -921,13 +1205,56 @@ onBeforeUnmount(() => {
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 14px 14px 10px;
+  gap: 10px;
+  padding: 12px 14px 10px;
   border: 1px solid var(--line);
-  border-radius: 22px;
+  border-radius: 14px;
   background: #fff;
-  box-shadow: 0 8px 28px rgba(28, 25, 23, 0.06);
+  box-shadow: 0 10px 32px rgba(28, 25, 23, 0.08);
   position: relative;
+}
+
+.voice-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  color: var(--muted);
+  background: rgba(28, 25, 23, 0.035);
+  border-radius: 7px;
+  font-size: 0.78rem;
+}
+
+.voice-status.recording {
+  color: var(--danger);
+  background: rgba(155, 44, 44, 0.06);
+}
+
+.voice-cancel {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: currentColor;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 3px 2px;
+}
+
+.voice-cancel:hover { text-decoration: underline; }
+
+.voice-pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.recording .voice-pulse { animation: pulse 1.1s infinite ease-in-out; }
+
+@keyframes pulse {
+  50% { transform: scale(1.5); opacity: 0.35; }
 }
 
 .skill-chips {
@@ -1043,7 +1370,7 @@ onBeforeUnmount(() => {
   resize: none;
   background: transparent;
   font: inherit;
-  font-size: 0.98rem;
+  font-size: 1rem;
   line-height: 1.5;
   max-height: 160px;
   min-height: 28px;
@@ -1060,7 +1387,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding-top: 6px;
+  padding-top: 8px;
   border-top: 1px solid rgba(221, 217, 211, 0.7);
 }
 
@@ -1072,68 +1399,84 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-.seg {
+.composer-tool {
+  appearance: none;
+  border: 1px solid transparent;
+  background: rgba(28, 25, 23, 0.035);
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 7px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  line-height: 1;
   display: inline-flex;
-  padding: 2px;
-  border-radius: 10px;
-  background: rgba(28, 25, 23, 0.04);
+  align-items: center;
+  gap: 5px;
 }
 
-.seg-item {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  padding: 6px 9px;
-  border-radius: 8px;
-  cursor: pointer;
-  line-height: 1;
-}
-
-.seg-item.on {
-  background: #fff;
-  color: var(--ink);
-  box-shadow: 0 1px 2px rgba(28, 25, 23, 0.08);
-}
-
-.tool-btn {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  padding: 6px 10px;
-  border-radius: 8px;
-  cursor: pointer;
-  line-height: 1;
-}
-
-.tool-btn:hover {
-  background: rgba(28, 25, 23, 0.04);
+.composer-tool:hover {
+  background: rgba(28, 25, 23, 0.07);
   color: var(--ink-soft);
 }
 
-.tool-btn.on {
+.composer-tool.on {
   background: var(--accent-wash);
   color: var(--accent);
 }
 
+.settings-trigger { position: relative; }
+
+.settings-pop {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 12px);
+  width: min(330px, calc(100vw - 48px));
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 14px 36px rgba(28, 25, 23, 0.13);
+  z-index: 25;
+}
+
+.settings-section + .settings-section { margin-top: 12px; }
+
+.settings-label {
+  display: block;
+  margin-bottom: 7px;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.settings-options { display: flex; flex-wrap: wrap; gap: 5px; }
+
+.settings-options button {
+  appearance: none;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #fff;
+  color: var(--muted);
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+
+.settings-options button.on { border-color: var(--accent); color: var(--accent); background: var(--accent-wash); }
+
 .send {
   appearance: none;
-  width: 34px;
+  width: auto;
   height: 34px;
   border: 0;
-  border-radius: 50%;
-  background: var(--ink);
+  border-radius: 7px;
+  padding: 0 13px;
+  background: var(--accent);
   color: #f5f5f4;
-  font-size: 1.05rem;
+  font-size: 0.8rem;
+  font-weight: 600;
   line-height: 1;
   cursor: pointer;
   display: grid;
@@ -1142,8 +1485,21 @@ onBeforeUnmount(() => {
 }
 
 .send:hover:not(:disabled) {
-  background: #000;
+  background: var(--accent-hover);
 }
+
+.send.is-voice {
+  min-width: 58px;
+  background: var(--ink);
+}
+
+.send.is-voice:hover:not(:disabled) { background: #000; }
+
+.send.is-cancel {
+  background: var(--danger);
+}
+
+.send.is-cancel:hover:not(:disabled) { background: #7f1d1d; }
 
 .send:disabled {
   opacity: 0.35;
@@ -1179,6 +1535,24 @@ onBeforeUnmount(() => {
   }
   .dock {
     padding: 8px 12px 14px;
+  }
+  .composer {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .composer-bar {
+    gap: 6px;
+  }
+  .tools {
+    gap: 4px;
+  }
+  .composer-tool {
+    padding: 7px;
+  }
+  .send {
+    min-width: 46px;
+    padding: 0 8px;
+    font-size: 0.74rem;
   }
   .hint {
     flex-direction: column;
