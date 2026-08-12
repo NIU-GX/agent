@@ -17,5 +17,6 @@ export const router = createRouter({
     { path: '/docs', name: 'docs', component: DocsView },
     { path: '/eval', name: 'eval', component: EvalView },
     { path: '/usage', name: 'usage', component: UsageView },
+    { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
 })

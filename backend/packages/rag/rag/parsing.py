@@ -14,6 +14,8 @@ import httpx
 from shared.config import settings
 
 from rag.models import ParseMode, ParseOptions
+from voice import build_voice_service
+from voice.media import MEDIA_SUFFIXES, extract_audio, probe_duration
 
 
 @dataclass(slots=True)
@@ -103,7 +105,42 @@ class MinerUParser:
         return normalize_mineru_result(payload, mode=options.mode)
 
 
+class MediaParser:
+    """FFmpeg-backed audio/video extraction followed by the configured ASR port."""
+
+    async def parse(self, raw: bytes, filename: str, options: ParseOptions) -> ParseResult:
+        if Path(filename).suffix.lower() not in MEDIA_SUFFIXES:
+            raise ValueError(f"unsupported media type: {filename}")
+        duration_ms = int(await probe_duration(raw, filename) * 1000)
+        audio, audio_name = await extract_audio(raw, filename)
+        language = "auto" if options.language == "ch" else options.language
+        transcript = await build_voice_service().transcriber.transcribe(
+            audio, filename=audio_name, language=language
+        )
+        sections = [
+            {
+                "type": "transcript",
+                "text": item.text,
+                "start_ms": item.start_ms,
+                "end_ms": item.end_ms,
+            }
+            for item in transcript.segments
+        ]
+        return ParseResult(
+            text=transcript.text,
+            sections=sections,
+            metadata={
+                "parser": "voice",
+                "duration_ms": duration_ms,
+                "transcript_segments": sections,
+                "asr_model": transcript.model or "",
+            },
+        )
+
+
 def parser_for(options: ParseOptions) -> DocumentParser:
+    if options.mode == ParseMode.MEDIA:
+        return MediaParser()
     if options.mode == ParseMode.TEXT:
         return PlainTextParser()
     return MinerUParser(base_url=settings.rag_mineru_api_url)

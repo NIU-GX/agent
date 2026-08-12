@@ -10,6 +10,7 @@ dependencies = [
   "agent-rag",
   "agent-core",
   "agent-eval",
+  "agent-voice",
   "agent-api",
   "agent-rag-worker",
 ]
@@ -36,6 +37,7 @@ members = [
   "backend/packages/rag",
   "backend/packages/agent-core",
   "backend/packages/eval",
+  "backend/packages/voice",
   "backend/apps/api",
   "backend/apps/rag-worker",
 ]
@@ -46,6 +48,7 @@ llm-gateway = { workspace = true }
 agent-rag = { workspace = true }
 agent-core = { workspace = true }
 agent-eval = { workspace = true }
+agent-voice = { workspace = true }
 agent-api = { workspace = true }
 agent-rag-worker = { workspace = true }
 

@@ -124,6 +124,22 @@ class Settings(BaseSettings):
         description="联网检索默认返回条数",
     )
 
+    # --- Voice: provider key intentionally does not use LiteLLM ---
+    voice_provider: str = "dashscope"
+    dashscope_base_url: str = Field(default="", description="DashScope /api/v1 workspace endpoint")
+    dashscope_api_key: str = ""
+    voice_asr_model: str = "qwen3-asr-flash"
+    voice_tts_model: str = "qwen3-tts-flash"
+    voice_default_voice: str = "Cherry"
+    voice_allowed_voices: str = "Cherry"
+    voice_chat_max_upload_bytes: int = 25 * 1024 * 1024
+    voice_chat_max_duration_seconds: int = 300
+    voice_kb_max_upload_bytes: int = 100 * 1024 * 1024
+    voice_kb_max_duration_seconds: int = 1_800
+    voice_ffmpeg_timeout_seconds: int = 120
+    voice_sensitive_words: str = ""
+    voice_transcript_retention_days: int = 30
+
     # --- Langfuse：全链路追踪（可选；默认关闭）---
     langfuse_enabled: bool = Field(default=False, description="是否上报 Langfuse")
     langfuse_host: str = Field(default="http://localhost:3000", description="Langfuse API Host")

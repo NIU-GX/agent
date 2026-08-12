@@ -64,6 +64,25 @@ class UsageRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
+class VoiceTranscriptRow(Base):
+    __tablename__ = "voice_transcripts"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: str(uuid4()))
+    tenant_id: Mapped[str] = mapped_column(String(64), index=True)
+    principal_id: Mapped[str] = mapped_column(String(64), index=True)
+    session_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
+    object_key: Mapped[str] = mapped_column(String(1024), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(128), default="application/octet-stream")
+    filename: Mapped[str] = mapped_column(String(512), default="audio")
+    transcript: Mapped[str] = mapped_column(Text, nullable=False)
+    segments_json: Mapped[str] = mapped_column(Text, default="[]")
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    model: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    provider_request_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    source_deleted: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
 class IdempotencyRow(Base):
     """doc_id + stage + content_hash 幂等键，避免重复入库。"""
 
@@ -97,6 +116,7 @@ class Database:
         import shared.run_store  # noqa: F401
         import shared.skill_store  # noqa: F401
         import shared.tool_store  # noqa: F401
+        import shared.voice_store  # noqa: F401
 
         async with self.engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)

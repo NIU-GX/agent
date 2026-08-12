@@ -26,7 +26,7 @@ async def create_knowledge_base(
     principal: Principal = Depends(require_principal),
 ):
     try:
-        return await request.app.state.container.rag_store.create_knowledge_base(principal, body.name)
+        return await request.app.state.container.rag_store.create_knowledge_base(principal, body.name, body.media_publish_mode.value)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
@@ -39,7 +39,9 @@ async def update_knowledge_base(
     principal: Principal = Depends(require_principal),
 ):
     try:
-        return await request.app.state.container.rag_store.update_knowledge_base(principal, kb_id, body.name)
+        return await request.app.state.container.rag_store.update_knowledge_base(
+            principal, kb_id, body.name, body.media_publish_mode.value
+        )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 

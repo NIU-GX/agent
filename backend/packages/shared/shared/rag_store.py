@@ -30,6 +30,7 @@ class KnowledgeBaseRow(Base):
     tenant_id: Mapped[str] = mapped_column(String(64), index=True)
     name: Mapped[str] = mapped_column(String(256), nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="active")
+    media_publish_mode: Mapped[str] = mapped_column(String(16), default="auto")
     created_at: Mapped[Any] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
@@ -143,7 +144,9 @@ class ProductionRagStore:
                 )
             key_hash = hash_api_key(settings.app_api_key)
             principal = (
-                await session.execute(select(ApiPrincipalRow).where(ApiPrincipalRow.key_hash == key_hash))
+                await session.execute(
+                    select(ApiPrincipalRow).where(ApiPrincipalRow.key_hash == key_hash)
+                )
             ).scalar_one_or_none()
             if principal is None:
                 principal = ApiPrincipalRow(
@@ -186,17 +189,34 @@ class ProductionRagStore:
                 kb_ids=set(memberships.scalars().all()),
             )
 
-    async def create_knowledge_base(self, principal: Principal, name: str) -> dict[str, str]:
+    async def create_knowledge_base(
+        self, principal: Principal, name: str, media_publish_mode: str = "auto"
+    ) -> dict[str, str]:
         if not principal.is_admin:
             raise PermissionError("knowledge base creation requires admin")
-        row = KnowledgeBaseRow(id=str(uuid4()), tenant_id=principal.tenant_id, name=name)
+        row = KnowledgeBaseRow(
+            id=str(uuid4()),
+            tenant_id=principal.tenant_id,
+            name=name,
+            media_publish_mode=media_publish_mode,
+        )
         async with self.db.session() as session:
             session.add(row)
-            session.add(KnowledgeBaseMembershipRow(principal_id=principal.id, kb_id=row.id, role="admin"))
+            session.add(
+                KnowledgeBaseMembershipRow(principal_id=principal.id, kb_id=row.id, role="admin")
+            )
             await session.commit()
-        return {"id": row.id, "tenant_id": row.tenant_id, "name": row.name, "status": row.status}
+        return {
+            "id": row.id,
+            "tenant_id": row.tenant_id,
+            "name": row.name,
+            "status": row.status,
+            "media_publish_mode": row.media_publish_mode,
+        }
 
-    async def update_knowledge_base(self, principal: Principal, kb_id: str, name: str) -> dict[str, str]:
+    async def update_knowledge_base(
+        self, principal: Principal, kb_id: str, name: str, media_publish_mode: str = "auto"
+    ) -> dict[str, str]:
         if not principal.is_admin:
             raise PermissionError("knowledge base update requires admin")
         async with self.db.session() as session:
@@ -204,8 +224,15 @@ class ProductionRagStore:
             if row is None or row.tenant_id != principal.tenant_id:
                 raise PermissionError("knowledge base access denied")
             row.name = name
+            row.media_publish_mode = media_publish_mode
             await session.commit()
-            return {"id": row.id, "tenant_id": row.tenant_id, "name": row.name, "status": row.status}
+            return {
+                "id": row.id,
+                "tenant_id": row.tenant_id,
+                "name": row.name,
+                "status": row.status,
+                "media_publish_mode": row.media_publish_mode,
+            }
 
     async def archive_knowledge_base(self, principal: Principal, kb_id: str) -> None:
         if not principal.is_admin:
@@ -223,7 +250,16 @@ class ProductionRagStore:
             if not principal.is_admin:
                 stmt = stmt.where(KnowledgeBaseRow.id.in_(principal.kb_ids or {"__none__"}))
             rows = (await session.execute(stmt.order_by(KnowledgeBaseRow.name))).scalars().all()
-            return [{"id": row.id, "tenant_id": row.tenant_id, "name": row.name, "status": row.status} for row in rows]
+            return [
+                {
+                    "id": row.id,
+                    "tenant_id": row.tenant_id,
+                    "name": row.name,
+                    "status": row.status,
+                    "media_publish_mode": row.media_publish_mode,
+                }
+                for row in rows
+            ]
 
     async def active_version_ids(self, tenant_id: str, kb_ids: set[str]) -> set[str]:
         if not kb_ids:
@@ -239,7 +275,9 @@ class ProductionRagStore:
             )
             return set(rows.scalars().all())
 
-    async def list_documents_for_scope(self, principal: Principal, kb_ids: set[str]) -> list[dict[str, Any]]:
+    async def list_documents_for_scope(
+        self, principal: Principal, kb_ids: set[str]
+    ) -> list[dict[str, Any]]:
         permitted = kb_ids if principal.is_admin else kb_ids & principal.kb_ids
         if not permitted:
             return []
@@ -267,7 +305,9 @@ class ProductionRagStore:
                 for version, doc in rows
             ]
 
-    async def ensure_kb_access(self, principal: Principal, kb_id: str, *, write: bool = False) -> None:
+    async def ensure_kb_access(
+        self, principal: Principal, kb_id: str, *, write: bool = False
+    ) -> None:
         if not principal.is_admin and kb_id not in principal.kb_ids:
             raise PermissionError("knowledge base access denied")
         async with self.db.session() as session:
@@ -340,11 +380,15 @@ class ProductionRagStore:
                     options_json=options_json,
                 )
             )
-            session.add(OutboxEventRow(id=event_id, topic="rag.parse", payload_json=json.dumps(payload)))
+            session.add(
+                OutboxEventRow(id=event_id, topic="rag.parse", payload_json=json.dumps(payload))
+            )
             await session.commit()
         return {"doc_id": doc_id, "version_id": version_id, "job_id": run_id}
 
-    async def claim_stage(self, run_id: str, *, lease_seconds: int | None = None) -> dict[str, Any] | None:
+    async def claim_stage(
+        self, run_id: str, *, lease_seconds: int | None = None
+    ) -> dict[str, Any] | None:
         now = _utcnow()
         async with self.db.session() as session:
             row = await session.get(IngestStageRunRow, run_id, with_for_update=True)
@@ -368,7 +412,12 @@ class ProductionRagStore:
             }
 
     async def complete_stage(
-        self, *, run_id: str, payload_ref: str, content_hash: str | None, chunk_count: int | None = None
+        self,
+        *,
+        run_id: str,
+        payload_ref: str,
+        content_hash: str | None,
+        chunk_count: int | None = None,
     ) -> None:
         now = _utcnow()
         async with self.db.session() as session:
@@ -382,9 +431,20 @@ class ProductionRagStore:
             run.updated_at = now
             stage = RagStage(run.stage)
             doc = await session.get(DocumentRow, run.document_id, with_for_update=True)
-            version = await session.get(DocumentVersionRow, run.document_version_id, with_for_update=True)
+            version = await session.get(
+                DocumentVersionRow, run.document_version_id, with_for_update=True
+            )
             assert doc is not None and version is not None
             if stage == RagStage.INDEX:
+                kb = await session.get(KnowledgeBaseRow, version.kb_id)
+                media_document = str(run.options_json or "").find('"media"') >= 0
+                if media_document and kb and kb.media_publish_mode == "manual":
+                    version.status = "awaiting_review"
+                    doc.status = "awaiting_review"
+                    if chunk_count is not None:
+                        doc.chunk_count = chunk_count
+                    await session.commit()
+                    return
                 old_versions = await session.execute(
                     select(DocumentVersionRow).where(
                         DocumentVersionRow.document_id == run.document_id,
@@ -400,7 +460,11 @@ class ProductionRagStore:
                 if chunk_count is not None:
                     doc.chunk_count = chunk_count
             else:
-                next_stage = {RagStage.PARSE: RagStage.CHUNK, RagStage.CHUNK: RagStage.EMBED, RagStage.EMBED: RagStage.INDEX}[stage]
+                next_stage = {
+                    RagStage.PARSE: RagStage.CHUNK,
+                    RagStage.CHUNK: RagStage.EMBED,
+                    RagStage.EMBED: RagStage.INDEX,
+                }[stage]
                 next_run_id, event_id = str(uuid4()), str(uuid4())
                 session.add(
                     IngestStageRunRow(
@@ -428,7 +492,11 @@ class ProductionRagStore:
                     "source_size_bytes": run.source_size_bytes,
                     "options": json.loads(run.options_json or "{}"),
                 }
-                session.add(OutboxEventRow(id=event_id, topic=f"rag.{next_stage.value}", payload_json=json.dumps(event)))
+                session.add(
+                    OutboxEventRow(
+                        id=event_id, topic=f"rag.{next_stage.value}", payload_json=json.dumps(event)
+                    )
+                )
                 doc.status = {
                     RagStage.PARSE: DocumentStatus.CHUNKING.value,
                     RagStage.CHUNK: DocumentStatus.EMBEDDING.value,
@@ -439,7 +507,47 @@ class ProductionRagStore:
                 doc.content_hash = content_hash
             await session.commit()
 
-    async def save_parent_chunks(self, document_version_id: str, chunks: list[dict[str, Any]]) -> None:
+    async def publish_media_version(self, principal: Principal, version_id: str) -> None:
+        """Writer/admin approval activates a successfully indexed media version."""
+        async with self.db.session() as session:
+            version = await session.get(DocumentVersionRow, version_id, with_for_update=True)
+            if version is None or version.tenant_id != principal.tenant_id:
+                raise LookupError("document version not found")
+            await self.ensure_kb_access(principal, version.kb_id, write=True)
+            if version.status != "awaiting_review":
+                raise ValueError("document version is not awaiting review")
+            doc = await session.get(DocumentRow, version.document_id, with_for_update=True)
+            old_versions = await session.execute(
+                select(DocumentVersionRow).where(
+                    DocumentVersionRow.document_id == version.document_id,
+                    DocumentVersionRow.id != version.id,
+                    DocumentVersionRow.active.is_(True),
+                )
+            )
+            for old_version in old_versions.scalars():
+                old_version.active = False
+            version.active, version.status = True, DocumentStatus.READY.value
+            if doc:
+                doc.status = DocumentStatus.READY.value
+            await session.commit()
+
+    async def media_object_for_version(
+        self, principal: Principal, version_id: str
+    ) -> dict[str, str] | None:
+        async with self.db.session() as session:
+            version = await session.get(DocumentVersionRow, version_id)
+            if version is None or version.tenant_id != principal.tenant_id:
+                return None
+            if not principal.is_admin and version.kb_id not in principal.kb_ids:
+                return None
+            document = await session.get(DocumentRow, version.document_id)
+            if document is None:
+                return None
+            return {"object_key": version.blob_key, "filename": document.filename}
+
+    async def save_parent_chunks(
+        self, document_version_id: str, chunks: list[dict[str, Any]]
+    ) -> None:
         """父块不进入向量索引，仅以 version 范围持久化供 child 命中回填。"""
         async with self.db.session() as session:
             for chunk in chunks:
@@ -458,13 +566,21 @@ class ProductionRagStore:
                     )
             await session.commit()
 
-    async def hydrate_parent_hits(self, hits: list[Any], *, active_version_ids: set[str]) -> list[Any]:
+    async def hydrate_parent_hits(
+        self, hits: list[Any], *, active_version_ids: set[str]
+    ) -> list[Any]:
         parent_ids = {str(hit.parent_id) for hit in hits if getattr(hit, "parent_id", None)}
         if not parent_ids:
             return hits
         async with self.db.session() as session:
-            rows = await session.execute(select(ParentChunkRow).where(ParentChunkRow.id.in_(parent_ids)))
-            parents = {row.id: row for row in rows.scalars() if row.document_version_id in active_version_ids}
+            rows = await session.execute(
+                select(ParentChunkRow).where(ParentChunkRow.id.in_(parent_ids))
+            )
+            parents = {
+                row.id: row
+                for row in rows.scalars()
+                if row.document_version_id in active_version_ids
+            }
         hydrated, seen = [], set()
         for hit in hits:
             parent = parents.get(str(getattr(hit, "parent_id", "")))
@@ -473,7 +589,9 @@ class ProductionRagStore:
                 continue
             seen.add(key)
             if parent:
-                hydrated.append(hit.model_copy(update={"text": parent.text, "source": parent.source}))
+                hydrated.append(
+                    hit.model_copy(update={"text": parent.text, "source": parent.source})
+                )
             else:
                 hydrated.append(hit)
         return hydrated
@@ -490,7 +608,9 @@ class ProductionRagStore:
             run.updated_at = _utcnow()
             if terminal:
                 doc = await session.get(DocumentRow, run.document_id, with_for_update=True)
-                version = await session.get(DocumentVersionRow, run.document_version_id, with_for_update=True)
+                version = await session.get(
+                    DocumentVersionRow, run.document_version_id, with_for_update=True
+                )
                 if doc:
                     doc.status, doc.error_message = DocumentStatus.FAILED.value, run.error_message
                 if version:
@@ -514,7 +634,11 @@ class ProductionRagStore:
                     "source_size_bytes": run.source_size_bytes,
                     "options": json.loads(run.options_json or "{}"),
                 }
-                session.add(OutboxEventRow(id=event_id, topic=f"rag.{run.stage}", payload_json=json.dumps(payload)))
+                session.add(
+                    OutboxEventRow(
+                        id=event_id, topic=f"rag.{run.stage}", payload_json=json.dumps(payload)
+                    )
+                )
             await session.commit()
 
     async def get_stage_run(self, principal: Principal, run_id: str) -> dict[str, Any] | None:
@@ -577,22 +701,65 @@ class ProductionRagStore:
 
     async def rag_metrics(self) -> dict[str, int]:
         async with self.db.session() as session:
-            pending = (await session.execute(select(OutboxEventRow).where(OutboxEventRow.status == "pending"))).scalars().all()
-            failed = (await session.execute(select(IngestStageRunRow).where(IngestStageRunRow.status == "failed"))).scalars().all()
-            leased = (await session.execute(select(IngestStageRunRow).where(IngestStageRunRow.status == "processing"))).scalars().all()
-            return {"outbox_pending": len(pending), "stage_failed": len(failed), "stage_processing": len(leased)}
+            pending = (
+                (
+                    await session.execute(
+                        select(OutboxEventRow).where(OutboxEventRow.status == "pending")
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            failed = (
+                (
+                    await session.execute(
+                        select(IngestStageRunRow).where(IngestStageRunRow.status == "failed")
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            leased = (
+                (
+                    await session.execute(
+                        select(IngestStageRunRow).where(IngestStageRunRow.status == "processing")
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            return {
+                "outbox_pending": len(pending),
+                "stage_failed": len(failed),
+                "stage_processing": len(leased),
+            }
 
     async def pending_outbox(self, limit: int | None = None) -> list[dict[str, Any]]:
         async with self.db.session() as session:
             rows = (
-                await session.execute(
-                    select(OutboxEventRow)
-                    .where(OutboxEventRow.status == "pending", OutboxEventRow.available_at <= _utcnow())
-                    .order_by(OutboxEventRow.created_at)
-                    .limit(limit or settings.rag_outbox_batch_size)
+                (
+                    await session.execute(
+                        select(OutboxEventRow)
+                        .where(
+                            OutboxEventRow.status == "pending",
+                            OutboxEventRow.available_at <= _utcnow(),
+                        )
+                        .order_by(OutboxEventRow.created_at)
+                        .limit(limit or settings.rag_outbox_batch_size)
+                    )
                 )
-            ).scalars().all()
-            return [{"id": row.id, "topic": row.topic, "payload": json.loads(row.payload_json), "attempt": row.attempt} for row in rows]
+                .scalars()
+                .all()
+            )
+            return [
+                {
+                    "id": row.id,
+                    "topic": row.topic,
+                    "payload": json.loads(row.payload_json),
+                    "attempt": row.attempt,
+                }
+                for row in rows
+            ]
 
     async def mark_outbox_published(self, event_id: str) -> None:
         async with self.db.session() as session:
