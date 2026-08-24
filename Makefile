@@ -28,6 +28,11 @@ langfuse-down:
 eval:
 	python scripts/run_eval.py --mode mock --kind all --fail-under hit_at_k=1.0,success_rate=1.0,skill_accuracy=1.0,faithfulness=1.0,relevancy=1.0
 
+eval-live-gate:
+	@echo "发布前 live 门禁：对运行中的 API 跑真实检索/生成评测并执行阈值门禁"
+	.venv/bin/python scripts/run_eval_live_gate.py $(if $(API_BASE),--base-url $(API_BASE),) \
+	  --fail-under hit_at_k=0.8,ndcg_at_k=0.75,context_recall=0.7
+
 smoke:
 	.venv/bin/python scripts/smoke_import.py
 

@@ -19,7 +19,7 @@ from voice.media import MEDIA_SUFFIXES, probe_duration
 
 from shared.config import settings
 from shared.rag_store import Principal
-from shared.schemas import DocumentStatus
+from shared.schemas import DocumentStatus, ReindexRequest
 
 from app.core.security import require_principal
 from app.core.media_response import media_response
@@ -214,13 +214,40 @@ async def document_media(
 
 
 @router.get("/documents")
-async def list_documents(request: Request, principal: Principal = Depends(require_principal)):
-    kb_ids = {
+async def list_documents(
+    request: Request,
+    kb_id: str | None = None,
+    principal: Principal = Depends(require_principal),
+):
+    """跨可见库的文档列表；可传 kb_id 过滤（无权限返回 403）。"""
+    visible = {
         item["id"]
         for item in await request.app.state.container.rag_store.list_knowledge_bases(principal)
     }
-    items = await request.app.state.container.rag_store.list_documents_for_scope(principal, kb_ids)
+    if kb_id:
+        if kb_id not in visible:
+            raise HTTPException(status_code=403, detail="knowledge base access denied")
+        scope = {kb_id}
+    else:
+        scope = visible
+    items = await request.app.state.container.rag_store.list_documents_for_scope(principal, scope)
     return {"items": items}
+
+
+@router.delete("/documents/{version_id}")
+async def delete_document(
+    version_id: str, request: Request, principal: Principal = Depends(require_principal)
+):
+    """软删除文档版本（tombstone）：列表与检索立即不可见。"""
+    try:
+        deleted = await request.app.state.container.rag_store.delete_document_version(
+            principal, version_id
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    if not deleted:
+        raise HTTPException(status_code=404, detail="document version not found")
+    return {"deleted": True, "version_id": version_id}
 
 
 @router.get("/jobs/{job_id}")
@@ -229,6 +256,69 @@ async def get_job(job_id: str, request: Request, principal: Principal = Depends(
     if not job:
         raise HTTPException(status_code=404, detail="job not found")
     return job
+
+
+@router.get("/documents/versions/{version_id}/lineage")
+async def get_document_lineage(
+    version_id: str, request: Request, principal: Principal = Depends(require_principal)
+):
+    """按文档版本返回入库血缘：各阶段产物指针、统计与耗时。"""
+    items = await request.app.state.container.rag_store.get_version_lineage(principal, version_id)
+    if not items:
+        raise HTTPException(status_code=404, detail="document version not found")
+    return {"version_id": version_id, "stages": items}
+
+
+@router.post("/knowledge-bases/{kb_id}/reindex")
+async def start_reindex(
+    kb_id: str,
+    body: ReindexRequest,
+    request: Request,
+    principal: Principal = Depends(require_principal),
+):
+    """发起 embedding 模型迁移：克隆活跃文档版本，从 parse 全量重跑。"""
+    try:
+        return await request.app.state.container.rag_store.start_embedding_migration(
+            principal,
+            kb_id,
+            target_model=body.model,
+            target_version=body.version,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/knowledge-bases/{kb_id}/reindex")
+async def reindex_status(
+    kb_id: str, request: Request, principal: Principal = Depends(require_principal)
+):
+    try:
+        return await request.app.state.container.rag_store.embedding_migration_status(
+            principal, kb_id
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/knowledge-bases/{kb_id}/reindex/activate")
+async def activate_reindex(
+    kb_id: str, request: Request, principal: Principal = Depends(require_principal)
+):
+    """全部克隆就绪后原子切换生效的 embedding 版本。"""
+    try:
+        return await request.app.state.container.rag_store.activate_embedding_version(
+            principal, kb_id
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/jobs/{job_id}/replay", status_code=202)

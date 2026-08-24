@@ -76,6 +76,42 @@ class Settings(BaseSettings):
     opensearch_url: str = ""
     opensearch_index: str = "kb_chunks_v2"
     reranker_url: str = ""
+    rag_pipeline_v2: bool = Field(
+        default=True,
+        description="入库流水线 V2：声明式 Stage 注册表 + 标准产物（关闭则回退旧闭包路径）",
+    )
+    rag_parse_quality_strict: bool = Field(
+        default=False,
+        description="解析质量门禁严格模式：degraded 时终止流水线而非仅标记",
+    )
+    rag_parse_min_chars: int = Field(default=20, ge=1, description="解析质量门禁最小文本长度")
+    rag_parse_garbled_ratio_threshold: float = Field(
+        default=0.4, ge=0.0, le=1.0, description="乱码字符占比阈值，超过判为 degraded"
+    )
+    rag_vlm_caption_enabled: bool = Field(
+        default=False, description="是否调用视觉模型为图片资产生成 caption（默认关）"
+    )
+    rag_mineru_asset_base_url: str = Field(
+        default="",
+        description="MinerU 产物文件的 HTTP 根地址；配置后图片资产回存 MinIO 并可做 VLM caption",
+    )
+    rag_sse_diagnostics: bool = Field(
+        default=False,
+        description="对话 SSE 在 final 前下发可选 rag.diagnostics 事件（向后兼容，默认关）",
+    )
+    rag_badcase_min_top_score: float = Field(
+        default=0.2,
+        ge=0.0,
+        le=1.0,
+        description="重排最高分低于该阈值时自动归集 badcase 候选案例",
+    )
+    rag_badcase_dedup_hours: int = Field(
+        default=24, ge=1, description="同租户+知识库+问题的 badcase 归集去重窗口（小时）"
+    )
+    rag_badcase_faithfulness_enabled: bool = Field(
+        default=False,
+        description="是否对回答做在线 faithfulness 评估并归集低分案例（默认关，成本考虑）",
+    )
 
     # --- LLM：业务只连 LiteLLM Proxy（一把 Proxy sk）---
     # 厂商真 key 不在此配置，见 deploy/litellm/.env

@@ -1,271 +1,371 @@
-<template>
-  <div class="chat">
-    <div class="thread" ref="threadRef">
-      <div v-if="!hasTurn" class="welcome">
-        <div class="welcome-mark" aria-hidden="true">A</div>
-        <p class="welcome-kicker">Agent Platform</p>
-        <h1>今天想一起解决什么？</h1>
-        <p>从企业知识、公开信息或一段语音开始。</p>
-        <div class="suggestions">
-          <button
-            v-for="s in suggestions"
-            :key="s"
-            type="button"
-            class="chip"
-            @click="useSuggestion(s)"
-          >
-            {{ s }}
-          </button>
-        </div>
-      </div>
-
-      <div v-else class="column">
-        <div class="msg user">
-          <div class="bubble">{{ lastQuestion }}</div>
-        </div>
-
-        <div v-if="activity.length" class="activity">
-          <button type="button" class="activity-toggle" @click="showActivity = !showActivity">
-            <span>{{ showActivity ? '收起过程' : '查看过程' }}</span>
-            <span class="count">{{ activity.length }}</span>
-          </button>
-          <ul v-show="showActivity" class="activity-list">
-            <li v-for="(item, idx) in activity" :key="idx" :class="item.kind">
-              <span class="tag">{{ labelOf(item.kind) }}</span>
-              <a
-                v-if="item.href"
-                class="detail link"
-                :href="item.href"
-                target="_blank"
-                rel="noopener noreferrer"
-              >{{ item.summary }}</a>
-              <span v-else class="detail">{{ item.summary }}</span>
-            </li>
-          </ul>
-          <p v-if="langfuseUrl" class="trace-link-wrap">
-            <a class="trace-link" :href="langfuseUrl" target="_blank" rel="noopener noreferrer">
-              在 Langfuse 查看追踪
-            </a>
-          </p>
-        </div>
-
-        <div v-if="pendingHitl" class="hitl">
-          <div class="hitl-head">需要你确认执行计划</div>
-          <ol v-if="planSteps.length" class="plan">
-            <li v-for="(step, i) in planSteps" :key="i">{{ step }}</li>
-          </ol>
-          <pre v-else>{{ JSON.stringify(pendingHitl.payload ?? pendingHitl, null, 2) }}</pre>
-          <div class="hitl-actions">
-            <button type="button" class="btn primary" :disabled="loading" @click="resume(true)">
-              批准继续
+﻿<template>
+  <div class="chat-shell">
+    <main class="chat-main">
+      <div class="thread-head">
+        <span class="thread-title">{{ activeSessionTitle }}</span>
+        <span class="thread-actions">
+          <span v-if="sessionId" class="session-id" :title="sessionId">{{ shortId }}</span>
+          <!-- 会话操作菜单：重命名 / 删除 -->
+          <div v-if="sessionId" class="head-menu" @click.stop>
+            <button type="button" class="icon-btn" title="会话操作" @click="menuOpen = !menuOpen">
+              <span aria-hidden="true">⋯</span>
             </button>
-            <button type="button" class="btn ghost" :disabled="loading" @click="resume(false)">
-              拒绝
-            </button>
-          </div>
-        </div>
-
-        <div v-if="answer || loading" class="msg assistant">
-          <div class="avatar">A</div>
-          <div class="content">
-            <div v-if="answer" class="prose">{{ answer }}</div>
-            <div v-if="answer && !loading" class="answer-actions">
-              <button type="button" class="answer-action" :disabled="speaking" title="朗读回答" @click="playAnswer">
-                {{ speaking ? '正在合成' : '朗读' }}
+            <div v-if="menuOpen" class="menu-pop">
+              <button
+                type="button"
+                class="menu-item"
+                @click="menuOpen = false; renameActive()"
+              >
+                重命名会话
               </button>
-              <label v-if="voiceOptions.length" class="voice-picker">
-                <span>音色</span>
-                <select v-model="selectedVoice" aria-label="播报音色">
-                  <option v-for="voice in voiceOptions" :key="voice" :value="voice">{{ voice }}</option>
-                </select>
-              </label>
-            </div>
-            <div v-else class="typing">
-              <span /><span /><span />
+              <button
+                type="button"
+                class="menu-item danger"
+                @click="menuOpen = false; deleteActive()"
+              >
+                删除会话
+              </button>
             </div>
           </div>
-        </div>
+        </span>
       </div>
-    </div>
 
-    <div class="dock">
-      <div class="composer">
-        <div v-if="recording || transcribing" class="voice-status" :class="{ recording }">
-          <span class="voice-pulse" aria-hidden="true" />
-          <span>{{ recording ? '正在录音' : '正在将语音转换为文字…' }}</span>
-          <button v-if="recording" type="button" class="voice-cancel" @click="cancelVoiceInput">取消</button>
-        </div>
-        <div v-if="selectedSkills.length" class="skill-chips">
-          <button
-            v-for="name in selectedSkills"
-            :key="name"
-            type="button"
-            class="skill-chip"
-            :title="`移除 ${name}`"
-            @click="removeSkill(name)"
-          >
-            /{{ name }}
-            <span aria-hidden="true">×</span>
-          </button>
-        </div>
-        <div class="input-wrap">
-          <div v-if="slashOpen" class="slash-pop" @mousedown.prevent>
-            <div class="slash-head">选择 Skill</div>
-            <button
-              v-for="(s, idx) in filteredSkills"
-              :key="s.name"
-              type="button"
-              class="slash-item"
-              :class="{ on: idx === slashIndex }"
-              @mouseenter="slashIndex = idx"
-              @click="pickSlashSkill(s.name)"
-            >
-              <strong>/{{ s.name }}</strong>
-              <em>{{ s.description || '无描述' }}</em>
+      <div ref="threadRef" class="thread" @scroll="onThreadScroll" @click="onThreadClick">
+        <div v-if="!messages.length && !loading" class="welcome">
+          <div class="welcome-mark" aria-hidden="true">A</div>
+          <p class="welcome-kicker">Agent Platform</p>
+          <h1>今天想一起解决什么？</h1>
+          <p>从企业知识、公开信息或一段语音开始。</p>
+          <div class="suggestions">
+            <button v-for="s in suggestions" :key="s" type="button" class="chip" @click="useSuggestion(s)">
+              {{ s }}
             </button>
-            <div v-if="!filteredSkills.length" class="slash-empty">
-              {{ skillsLoadError || '没有匹配的 Skill' }}
-            </div>
-            <div v-else-if="skillsLoadError" class="slash-note">{{ skillsLoadError }}</div>
           </div>
-          <textarea
-            v-model="message"
-            rows="1"
-            :disabled="loading"
-            placeholder="输入消息，或用 / 选择 Skill…"
-            @keydown="onKeydown"
-            @input="onInput"
-            ref="inputRef"
-          />
         </div>
-        <div class="composer-bar">
-          <div class="tools" @click.stop>
-            <button
-              type="button"
-              class="composer-tool"
-              :class="{ on: slashOpen || selectedSkills.length > 0 }"
-              title="添加技能"
-              @click.stop="openSlashFromButton"
-            >
-              <span aria-hidden="true">＋</span><span>技能</span>
-            </button>
-            <button
-              type="button"
-              class="composer-tool settings-trigger"
-              :class="{ on: settingsOpen }"
-              title="对话偏好"
-              @click="settingsOpen = !settingsOpen"
-            >
-              <span aria-hidden="true">☷</span><span>{{ preferenceLabel }}</span>
-            </button>
-            <div v-if="settingsOpen" class="settings-pop">
-              <div class="settings-section">
-                <span class="settings-label">回答方式</span>
-                <div class="settings-options" role="group" aria-label="策略">
-                  <button
-                    v-for="opt in strategyOptions"
-                    :key="opt.value"
-                    type="button"
-                    :class="{ on: strategy === opt.value }"
-                    @click="strategy = opt.value"
-                  >{{ opt.label }}</button>
+
+        <div v-else class="column">
+          <template v-for="msg in renderedMessages" :key="msg.id">
+            <div v-if="msg.role === 'user'" class="msg user">
+              <div class="bubble">{{ msg.content }}</div>
+              <div class="avatar user" aria-hidden="true">我</div>
+            </div>
+
+            <div v-else class="msg assistant">
+              <div class="avatar" aria-hidden="true">A</div>
+              <div class="content">
+                <!-- 生成中断且无内容：醒目错误条 -->
+                <div v-if="msg.status === 'interrupted' && !msg.content" class="interrupted">
+                  生成中断，请重试或换个问法。
                 </div>
-              </div>
-              <div class="settings-section">
-                <span class="settings-label">知识库</span>
-                <div class="settings-options" role="group" aria-label="RAG">
+                <template v-else>
+                  <div class="prose md" v-html="msg.html" />
+                  <span v-if="msg.status === 'streaming'" class="cursor" aria-hidden="true" />
+                  <p v-if="msg.status === 'interrupted'" class="interrupted-note">
+                    生成中断，以上内容可能不完整。
+                  </p>
+                </template>
+
+                <div v-if="msg.status === 'done'" class="answer-actions">
+                  <button type="button" class="answer-action" @click="copyText(msg.content, '已复制回答')">
+                    复制
+                  </button>
                   <button
-                    v-for="opt in ragOptions"
-                    :key="String(opt.value)"
                     type="button"
-                    :class="{ on: enableRag === opt.value }"
-                    @click="enableRag = opt.value"
-                  >{{ opt.label }}</button>
+                    class="answer-action"
+                    :class="{ voted: feedbackState[msg.id] === 'up' }"
+                    :disabled="Boolean(feedbackState[msg.id])"
+                    title="有帮助"
+                    @click="vote(msg, 'up')"
+                  >
+                    {{ feedbackState[msg.id] === 'up' ? '已赞' : '赞' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="answer-action"
+                    :class="{ voted: feedbackState[msg.id] === 'down' }"
+                    :disabled="Boolean(feedbackState[msg.id])"
+                    title="无帮助，将归集到评测 badcase"
+                    @click="openFeedback(msg)"
+                  >
+                    {{ feedbackState[msg.id] === 'down' ? '已踩' : '踩' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="answer-action"
+                    :disabled="speaking"
+                    title="朗读回答"
+                    @click="playAnswer(msg)"
+                  >
+                    {{ speaking ? '正在合成' : '朗读' }}
+                  </button>
+                  <label v-if="voiceOptions.length" class="voice-picker">
+                    <span>音色</span>
+                    <select v-model="selectedVoice" aria-label="播报音色">
+                      <option v-for="voice in voiceOptions" :key="voice" :value="voice">{{ voice }}</option>
+                    </select>
+                  </label>
                 </div>
               </div>
             </div>
+          </template>
+
+          <!-- 本轮执行过程（沿 activity 事件流语义，可折叠） -->
+          <div v-if="activity.length" class="activity">
+            <button type="button" class="activity-toggle" @click="showActivity = !showActivity">
+              <span>{{ showActivity ? '收起过程' : '查看过程' }}</span>
+              <span class="count">{{ activity.length }}</span>
+            </button>
+            <ul v-show="showActivity" class="activity-list">
+              <li v-for="(item, idx) in activity" :key="idx" :class="item.kind">
+                <span class="tag">{{ labelOf(item.kind) }}</span>
+                <a
+                  v-if="item.href"
+                  class="detail link"
+                  :href="item.href"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >{{ item.summary }}</a>
+                <span v-else class="detail">{{ item.summary }}</span>
+              </li>
+            </ul>
+            <p v-if="langfuseUrl" class="trace-link-wrap">
+              <a class="trace-link" :href="langfuseUrl" target="_blank" rel="noopener noreferrer">
+                在 Langfuse 查看追踪
+              </a>
+            </p>
           </div>
-          <button
-            type="button"
-            class="send primary-action"
-            :class="{ 'is-voice': !message.trim() && !recording && !transcribing, 'is-cancel': transcribing }"
-            :disabled="loading"
-            :aria-busy="loading || transcribing"
-            :title="primaryActionTitle"
-            @click="handlePrimaryAction"
-          >
-            {{ primaryActionLabel }}
-          </button>
+
+          <div v-if="pendingHitl" class="hitl">
+            <div class="hitl-head">需要你确认执行计划</div>
+            <ol v-if="hitlSteps.length" class="plan">
+              <li v-for="(step, i) in hitlSteps" :key="i">{{ step }}</li>
+            </ol>
+            <pre v-else>{{ JSON.stringify(pendingHitl.payload ?? pendingHitl, null, 2) }}</pre>
+            <div class="hitl-actions">
+              <button type="button" class="btn primary" :disabled="loading" @click="resumeTurn(true)">
+                批准继续
+              </button>
+              <button type="button" class="btn ghost" :disabled="loading" @click="resumeTurn(false)">
+                拒绝
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <button
+          v-if="!autoFollow"
+          type="button"
+          class="scroll-bottom"
+          title="回到底部"
+          @click="jumpBottom"
+        >
+          ↓ 回到底部
+        </button>
+      </div>
+
+      <div class="dock">
+        <div class="composer">
+          <div v-if="recording || transcribing" class="voice-status" :class="{ recording }">
+            <span class="voice-pulse" aria-hidden="true" />
+            <span>{{ recording ? '正在录音' : '正在将语音转换为文字…' }}</span>
+            <button v-if="recording" type="button" class="voice-cancel" @click="cancelVoiceInput">取消</button>
+          </div>
+          <div v-if="selectedSkills.length" class="skill-chips">
+            <button
+              v-for="name in selectedSkills"
+              :key="name"
+              type="button"
+              class="skill-chip"
+              :title="`移除 ${name}`"
+              @click="removeSkill(name)"
+            >
+              /{{ name }}
+              <span aria-hidden="true">×</span>
+            </button>
+          </div>
+          <div class="input-wrap">
+            <div v-if="slashOpen" class="slash-pop" @mousedown.prevent>
+              <div class="slash-head">选择 Skill</div>
+              <button
+                v-for="(s, idx) in filteredSkills"
+                :key="s.name"
+                type="button"
+                class="slash-item"
+                :class="{ on: idx === slashIndex }"
+                @mouseenter="slashIndex = idx"
+                @click="pickSlashSkill(s.name)"
+              >
+                <strong>/{{ s.name }}</strong>
+                <em>{{ s.description || '无描述' }}</em>
+              </button>
+              <div v-if="!filteredSkills.length" class="slash-empty">
+                {{ skillsLoadError || '没有匹配的 Skill' }}
+              </div>
+              <div v-else-if="skillsLoadError" class="slash-note">{{ skillsLoadError }}</div>
+            </div>
+            <textarea
+              v-model="message"
+              rows="1"
+              :disabled="loading"
+              placeholder="输入消息，或用 / 选择 Skill…"
+              @keydown="onKeydown"
+              @input="onInput"
+              ref="inputRef"
+            />
+          </div>
+          <div class="composer-bar">
+            <div class="tools" @click.stop>
+              <button
+                type="button"
+                class="composer-tool"
+                :class="{ on: slashOpen || selectedSkills.length > 0 }"
+                title="添加技能"
+                @click.stop="openSlashFromButton"
+              >
+                <span aria-hidden="true">＋</span><span>技能</span>
+              </button>
+              <button
+                type="button"
+                class="composer-tool settings-trigger"
+                :class="{ on: settingsOpen }"
+                title="对话偏好"
+                @click="toggleSettings"
+              >
+                <span aria-hidden="true">☰</span><span>{{ preferenceLabel }}</span>
+              </button>
+              <div v-if="settingsOpen" class="settings-pop">
+                <div class="settings-section">
+                  <span class="settings-label">回答方式</span>
+                  <div class="settings-options" role="group" aria-label="策略">
+                    <button
+                      v-for="opt in strategyOptions"
+                      :key="opt.value"
+                      type="button"
+                      :class="{ on: strategy === opt.value }"
+                      @click="strategy = opt.value"
+                    >{{ opt.label }}</button>
+                  </div>
+                </div>
+                <div class="settings-section">
+                  <span class="settings-label">知识库</span>
+                  <div class="settings-options" role="group" aria-label="RAG">
+                    <button
+                      v-for="opt in ragOptions"
+                      :key="String(opt.value)"
+                      type="button"
+                      :class="{ on: enableRag === opt.value }"
+                      @click="enableRag = opt.value"
+                    >{{ opt.label }}</button>
+                  </div>
+                </div>
+                <div v-if="enableRag !== false && kbOptions.length" class="settings-section">
+                  <span class="settings-label">检索范围（可多选，默认全部）</span>
+                  <div class="kb-options">
+                    <label v-for="kb in kbOptions" :key="kb.id" class="kb-option">
+                      <input type="checkbox" :value="kb.id" v-model="selectedKbIds" />
+                      <span>{{ kb.name }}</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="send primary-action"
+              :class="{ 'is-voice': !message.trim() && !recording && !transcribing, 'is-cancel': transcribing, 'is-recording': recording, 'is-loading': loading }"
+              :disabled="loading"
+              :aria-label="primaryActionTitle"
+              :title="primaryActionTitle"
+              @click="handlePrimaryAction"
+            >
+              <!-- 加载中 -->
+              <span v-if="loading" class="spin" aria-hidden="true" />
+              <!-- 取消转写 -->
+              <svg v-else-if="transcribing" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+                <path d="M6 6l12 12M18 6L6 18" />
+              </svg>
+              <!-- 录音中：停止 -->
+              <svg v-else-if="recording" class="ic" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <rect x="7" y="7" width="10" height="10" rx="2" />
+              </svg>
+              <!-- 有文字：发送 -->
+              <svg v-else-if="message.trim()" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 19V5M5 12l7-7 7 7" />
+              </svg>
+              <!-- 空输入：麦克风 -->
+              <svg v-else class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="3" width="6" height="11" rx="3" />
+                <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+              </svg>
+            </button>
+          </div>
+        </div>
+        <p class="hint">
+          <span>Enter 发送 · Shift+Enter 换行 · 空输入可语音提问</span>
+        </p>
+      </div>
+    </main>
+
+    <!-- 负反馈补充说明 -->
+    <div v-if="feedbackTarget" class="feedback-modal" @click.self="feedbackTarget = null">
+      <div class="feedback-card">
+        <h3>反馈「没有帮助」</h3>
+        <p class="feedback-sub">该案例会带上会话与追踪标识归集到评测 badcase。</p>
+        <textarea
+          v-model="feedbackReason"
+          rows="3"
+          placeholder="可补充原因（选填），例如：答非所问 / 引用过时 / 有事实错误…"
+        />
+        <div class="feedback-actions">
+          <button type="button" class="btn ghost" @click="feedbackTarget = null">取消</button>
+          <button type="button" class="btn primary" @click="submitFeedback">提交</button>
         </div>
       </div>
-      <p class="hint">
-        <span>输入文字后发送 · 空输入可语音提问</span>
-        <span v-if="sessionId" class="session-id">{{ shortId }}</span>
-      </p>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { fetchSkills, type SkillCatalogItem } from '../api/capabilities'
-import { resumeChat, streamChat, type ChatEvent } from '../api/chat'
+import { sendChatFeedback } from '../api/chat'
+import { listKnowledgeBases, type KnowledgeBaseItem } from '../api/documents'
 import { getVoiceOptions, synthesizeSpeech, transcribeAudio } from '../api/voice'
-import { findChatHistory, newChatNonce, upsertChatHistory } from '../state/chatHistory'
-
-type ActivityItem = { kind: string; summary: string; href?: string }
+import {
+  activity,
+  labelOf,
+  loadSession,
+  loading,
+  messages,
+  pendingHitl,
+  planSteps,
+  resetConversation,
+  resume,
+  send,
+  sessionId,
+  langfuseUrl,
+} from '../composables/useConversation'
+import {
+  invalidateSessions,
+  lastActiveSessionId,
+  refreshSessions,
+  rememberActiveSession,
+  removeSession,
+  renameSession,
+  sessions,
+} from '../composables/useSessions'
+import { codeTextOf, renderMarkdown } from '../utils/markdown'
 
 const route = useRoute()
-const strategy = ref('auto')
-/** null = Auto（由意图路由决定）；true/false = 手动覆盖 */
-const enableRag = ref<boolean | null>(null)
-const message = ref('')
-const loading = ref(false)
-const answer = ref('')
-const sessionId = ref<string | null>(null)
-const langfuseUrl = ref<string | null>(null)
-const lastQuestion = ref('')
-const pendingHitl = ref<Record<string, unknown> | null>(null)
-const activity = ref<ActivityItem[]>([])
-const skillOptions = ref<SkillCatalogItem[]>([])
-const skillsLoadError = ref('')
-const selectedSkills = ref<string[]>([])
-const showActivity = ref(false)
-const settingsOpen = ref(false)
-const slashOpen = ref(false)
-const slashIndex = ref(0)
-const threadRef = ref<HTMLElement | null>(null)
-const inputRef = ref<HTMLTextAreaElement | null>(null)
-const voiceOptions = ref<string[]>([])
-const selectedVoice = ref(localStorage.getItem('voice') || '')
-const recording = ref(false)
-const transcribing = ref(false)
-const speaking = ref(false)
-let recorder: MediaRecorder | null = null
-let recordedChunks: Blob[] = []
-let playbackUrl: string | null = null
-let transcriptionAbortController: AbortController | null = null
-let discardRecording = false
+const router = useRouter()
 
-/** API 不可用时的本地兜底，保证 / 菜单仍可用 */
-const FALLBACK_SKILLS: SkillCatalogItem[] = [
-  {
-    name: 'kb-qa',
-    description: '企业知识库问答：优先检索、强制引用，可解锁 http_get',
-    tools: ['http_get'],
-  },
-  {
-    name: 'calc-assist',
-    description: '数值与算术辅助：优先用 calculator，避免心算错误',
-    tools: ['calculator'],
-  },
-  {
-    name: 'web-research',
-    description: '公网调研：web_search + http_get，注明来源',
-    tools: ['web_search', 'http_get'],
-  },
-]
+/* ---------------- 偏好 ---------------- */
+const strategy = ref('auto')
+const enableRag = ref<boolean | null>(null)
+const selectedKbIds = ref<string[]>([])
+const kbOptions = ref<KnowledgeBaseItem[]>([])
 
 const strategyOptions = [
   { value: 'auto', label: 'Auto' },
@@ -288,8 +388,85 @@ const suggestions = [
   '搜索一下最新的公开行业资讯并总结',
 ]
 
+/* ---------------- 本地 UI 状态 ---------------- */
+const message = ref('')
+const showActivity = ref(false)
+const settingsOpen = ref(false)
+const slashOpen = ref(false)
+const slashIndex = ref(0)
+const menuOpen = ref(false)
+const threadRef = ref<HTMLElement | null>(null)
+const inputRef = ref<HTMLTextAreaElement | null>(null)
+const autoFollow = ref(true)
+const feedbackState = reactive<Record<string, 'up' | 'down'>>({})
+type FeedbackTarget = { id: string; content: string; runId?: string | null; traceId?: string | null }
+const feedbackTarget = ref<FeedbackTarget | null>(null)
+const feedbackReason = ref('')
+
+/* ---------------- Skills ---------------- */
+const skillOptions = ref<SkillCatalogItem[]>([])
+const skillsLoadError = ref('')
+const selectedSkills = ref<string[]>([])
+
+const FALLBACK_SKILLS: SkillCatalogItem[] = [
+  {
+    name: 'kb-qa',
+    description: '企业知识库问答：优先检索、强制引用，可解锁 http_get',
+    tools: ['http_get'],
+  },
+  {
+    name: 'calc-assist',
+    description: '数值与算术辅助：优先用 calculator，避免心算错误',
+    tools: ['calculator'],
+  },
+  {
+    name: 'web-research',
+    description: '公网调研：web_search + http_get，注明来源',
+    tools: ['web_search', 'http_get'],
+  },
+]
+
+/* ---------------- 语音 ---------------- */
+const voiceOptions = ref<string[]>([])
+const selectedVoice = ref(localStorage.getItem('voice') || '')
+const recording = ref(false)
+const transcribing = ref(false)
+const speaking = ref(false)
+let recorder: MediaRecorder | null = null
+let recordedChunks: Blob[] = []
+let playbackUrl: string | null = null
+let transcriptionAbortController: AbortController | null = null
+let discardRecording = false
+
+/* ---------------- 派生 ---------------- */
+const renderedMessages = computed(() =>
+  messages.value.map((msg) => ({
+    ...msg,
+    html: renderMarkdown(msg.content, { highlight: msg.status === 'done' }),
+  })),
+)
+
+const shortId = computed(() => (sessionId.value || '').slice(0, 8))
+const hitlSteps = computed(() => planSteps())
+const activeSessionTitle = computed(() => {
+  if (!sessionId.value) return '新对话'
+  const found = sessions.value.find((item) => item.id === sessionId.value)
+  return found?.title || '对话'
+})
+
+const preferenceLabel = computed(() => {
+  const rag = enableRag.value === true ? '知识库开' : enableRag.value === false ? '知识库关' : '自动'
+  const kb = selectedKbIds.value.length ? `·${selectedKbIds.value.length}库` : ''
+  return strategy.value === 'auto' ? `${rag}${kb}` : `${strategy.value} · ${rag}${kb}`
+})
+
+const primaryActionTitle = computed(() => {
+  if (transcribing.value) return '取消语音转写'
+  if (recording.value) return '结束录音并转写'
+  return message.value.trim() ? '发送文字消息' : '开始语音输入'
+})
+
 const slashMatch = computed(() => {
-  // 行首或空白后的 /xxx；光标在末尾输入时触发
   const m = message.value.match(/(^|[\s\n])\/([^\s\n]*)$/)
   if (!m) return null
   return { prefix: m[1], query: (m[2] || '').toLowerCase() }
@@ -300,154 +477,242 @@ const filteredSkills = computed(() => {
   const list = skillOptions.value.length ? skillOptions.value : FALLBACK_SKILLS
   if (!q) return list
   return list.filter(
-    (s) =>
-      s.name.toLowerCase().includes(q) ||
-      (s.description || '').toLowerCase().includes(q),
+    (s) => s.name.toLowerCase().includes(q) || (s.description || '').toLowerCase().includes(q),
   )
 })
 
-const labels: Record<string, string> = {
-  strategy: '策略',
-  intent: '路由',
-  thought: '思考',
-  plan: '计划',
-  hitl: '确认',
-  tool_start: '工具',
-  tool_end: '完成',
-  skill_start: '技能',
-  skill_end: '技能',
-  agent_start: '智能体',
-  agent_end: '智能体',
-  citation: '引用',
-  trace: '追踪',
-  error: '错误',
-}
-
-const hasTurn = computed(() => Boolean(lastQuestion.value))
-const shortId = computed(() => (sessionId.value || '').slice(0, 8))
-const planSteps = computed(() => {
-  const steps = pendingHitl.value?.plan_steps
-  return Array.isArray(steps) ? (steps as string[]) : []
-})
-const preferenceLabel = computed(() => {
-  const rag = enableRag.value === true ? '知识库开' : enableRag.value === false ? '知识库关' : '自动'
-  return strategy.value === 'auto' ? rag : `${strategy.value} · ${rag}`
-})
-const primaryActionLabel = computed(() => {
-  if (loading.value) return '生成中'
-  if (transcribing.value) return '取消'
-  if (recording.value) return '完成'
-  return message.value.trim() ? '发送' : '语音'
-})
-const primaryActionTitle = computed(() => {
-  if (transcribing.value) return '取消语音转写'
-  if (recording.value) return '结束录音并转写'
-  return message.value.trim() ? '发送文字消息' : '开始语音输入'
-})
-
-function labelOf(kind: string) {
-  return labels[kind] || kind
-}
-
-function persistCurrentSession() {
-  if (!sessionId.value || !lastQuestion.value) return
-  upsertChatHistory({
-    sessionId: sessionId.value,
-    question: lastQuestion.value,
-    answer: answer.value,
-  })
-}
-
-function resetConversation() {
-  message.value = ''
-  loading.value = false
-  answer.value = ''
-  sessionId.value = null
-  langfuseUrl.value = null
-  lastQuestion.value = ''
-  pendingHitl.value = null
-  activity.value = []
+/* ---------------- 会话历史 ---------------- */
+async function selectSession(id: string) {
+  if (sessionId.value === id && messages.value.length) {
+    return
+  }
   showActivity.value = false
-  slashOpen.value = false
   settingsOpen.value = false
+  await loadSession(id)
+  rememberActiveSession(id)
+  autoFollow.value = true
+  void nextTick(() => jumpBottom())
+  if (route.query.session !== id) {
+    void router.replace({ query: { session: id } })
+  }
+}
+
+async function renameActive() {
+  if (!sessionId.value) return
+  const current = sessions.value.find((item) => item.id === sessionId.value)
+  try {
+    const { value } = await ElMessageBox.prompt('会话标题', '重命名会话', {
+      inputValue: current?.title || '',
+      confirmButtonText: '保存',
+      cancelButtonText: '取消',
+      inputPattern: /\S+/,
+      inputErrorMessage: '标题不能为空',
+    })
+    await renameSession(sessionId.value, value.trim())
+    ElMessage.success('已重命名')
+  } catch {
+    // 用户取消
+  }
+}
+
+async function deleteActive() {
+  if (!sessionId.value) return
+  const current = sessions.value.find((item) => item.id === sessionId.value)
+  try {
+    await ElMessageBox.confirm(`删除会话「${current?.title || '未命名'}」？其消息将一并删除。`, '删除会话', {
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+      type: 'warning',
+    })
+  } catch {
+    return
+  }
+  try {
+    await removeSession(sessionId.value)
+    ElMessage.success('已删除')
+    resetConversation()
+    void router.replace({ query: {} })
+  } catch (error) {
+    ElMessage.error(`删除失败：${String(error)}`)
+  }
+}
+
+function startNewChat() {
+  resetConversation()
+  rememberActiveSession(null)
+  showActivity.value = false
+  settingsOpen.value = false
+  if (route.query.session) void router.replace({ query: {} })
   void nextTick(() => {
     autoResize()
     inputRef.value?.focus()
   })
 }
 
-function restoreConversation(value: unknown) {
-  const id = typeof value === 'string' ? value : ''
-  if (!id) {
-    resetConversation()
-    return
-  }
-  const item = findChatHistory(id)
-  if (!item) {
-    resetConversation()
-    return
-  }
+watch(sessionId, (id) => rememberActiveSession(id))
+
+/* ---------------- 滚动纪律 ---------------- */
+function nearBottom(el: HTMLElement) {
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 80
+}
+
+function onThreadScroll() {
+  const el = threadRef.value
+  if (!el) return
+  autoFollow.value = nearBottom(el)
+}
+
+function jumpBottom() {
+  const el = threadRef.value
+  if (!el) return
+  autoFollow.value = true
+  el.scrollTop = el.scrollHeight
+}
+
+watch(renderedMessages, () => {
+  if (autoFollow.value) void nextTick(() => jumpBottom())
+})
+watch([activity, pendingHitl], () => {
+  if (autoFollow.value) void nextTick(() => jumpBottom())
+})
+
+/* 过程可见性：intent / hitl / error 到达时自动展开 */
+watch(
+  activity,
+  (list) => {
+    const last = list[list.length - 1]
+    if (last && ['intent', 'hitl', 'error'].includes(last.kind)) showActivity.value = true
+  },
+  { deep: true },
+)
+
+/* ---------------- 发送 / 恢复 ---------------- */
+async function sendCurrent() {
+  const payload = message.value
+    .replace(/(^|\s)\/[^\s]*$/, (_, sp) => (sp === ' ' ? ' ' : ''))
+    .trim()
+  if (!payload || loading.value) return
   message.value = ''
-  loading.value = false
-  answer.value = item.answer
-  sessionId.value = item.sessionId
-  langfuseUrl.value = null
-  lastQuestion.value = item.question
-  pendingHitl.value = null
-  activity.value = []
   showActivity.value = false
   slashOpen.value = false
   settingsOpen.value = false
-  void scrollBottom()
+  void nextTick(autoResize)
+  autoFollow.value = true
+  await send(payload, {
+    strategy: strategy.value,
+    enableRag: enableRag.value,
+    skills: selectedSkills.value,
+    knowledgeBaseIds: selectedKbIds.value.length ? selectedKbIds.value : undefined,
+  })
+  invalidateSessions()
 }
 
-watch(() => route.query.session, restoreConversation, { immediate: true })
-watch(newChatNonce, () => resetConversation())
-
-function summarize(kind: string, data: Record<string, unknown> | string): string {
-  if (typeof data === 'string') return data
-  if (kind === 'strategy') return String(data.strategy || JSON.stringify(data))
-  if (kind === 'intent') {
-    const rag = data.enable_rag ? 'RAG开' : 'RAG关'
-    const web = data.enable_web_search ? '联网开' : '联网关'
-    const strat = data.strategy ? String(data.strategy) : ''
-    const reason = data.reason ? String(data.reason) : ''
-    const skills = Array.isArray(data.skills) ? data.skills.join(',') : ''
-    return [rag, web, strat, skills, reason].filter(Boolean).join(' · ')
-  }
-  if (kind === 'thought') return String(data.text || '')
-  if (kind === 'plan') {
-    const steps = data.steps
-    return Array.isArray(steps) ? steps.join(' → ') : JSON.stringify(data)
-  }
-  if (kind === 'agent_start' || kind === 'agent_end') {
-    const agent = data.agent ? String(data.agent) : ''
-    const task = data.task ? String(data.task) : ''
-    const ok = data.ok === false ? '失败' : data.ok === true ? '完成' : '开始'
-    return [agent, ok, task].filter(Boolean).join(' · ')
-  }
-  if (kind === 'tool_start' || kind === 'tool_end' || kind === 'skill_start' || kind === 'skill_end') {
-    const name = data.name ? String(data.name) : ''
-    const ok = data.ok === false ? '失败' : data.ok === true ? '成功' : ''
-    const agent = data.agent ? String(data.agent) : ''
-    return [agent, name, ok].filter(Boolean).join(' · ') || JSON.stringify(data)
-  }
-  if (kind === 'citation') {
-    const citations = data.citations
-    const n = Array.isArray(citations) ? citations.length : 0
-    return n ? `${n} 条引用` : '引用'
-  }
-  if (kind === 'error') return String(data.message || data)
-  return JSON.stringify(data)
+async function resumeTurn(approved: boolean) {
+  const lastUser = [...messages.value].reverse().find((item) => item.role === 'user')
+  await resume(approved, {
+    strategy: 'plan_execute',
+    message: lastUser?.content || '',
+    enableRag: enableRag.value,
+    planSteps: hitlSteps.value,
+  })
+  invalidateSessions()
 }
 
-function rememberTrace(data: Record<string, unknown>) {
-  const url = data.langfuse_url
-  if (typeof url === 'string' && url) {
-    langfuseUrl.value = url
+/* ---------------- 消息操作 ---------------- */
+async function copyText(text: string, tip: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success(tip)
+  } catch {
+    ElMessage.error('复制失败：浏览器未授权剪贴板')
   }
 }
 
+/** 事件委托：代码块复制按钮（由 markdown 管线注入）。 */
+function onThreadClick(event: MouseEvent) {
+  const target = event.target as HTMLElement | null
+  const button = target?.closest?.('.code-copy') as HTMLElement | null
+  if (!button) return
+  const text = codeTextOf(button.closest('.code-block-wrap') as HTMLElement | null)
+  if (text !== null) void copyText(text, '已复制代码')
+}
+
+function questionBefore(msgId: string) {
+  const idx = messages.value.findIndex((item) => item.id === msgId)
+  for (let i = idx - 1; i >= 0; i -= 1) {
+    if (messages.value[i].role === 'user') return messages.value[i].content
+  }
+  return ''
+}
+
+async function vote(msg: FeedbackTarget, verdict: 'up' | 'down') {
+  if (verdict === 'down') {
+    feedbackTarget.value = msg
+    feedbackReason.value = ''
+    return
+  }
+  try {
+    await sendChatFeedback({
+      question: questionBefore(msg.id),
+      verdict: 'up',
+      session_id: sessionId.value,
+      run_id: msg.runId || null,
+      trace_id: msg.traceId || null,
+    })
+    feedbackState[msg.id] = 'up'
+    ElMessage.success('感谢反馈')
+  } catch (error) {
+    ElMessage.error(`反馈失败：${String(error)}`)
+  }
+}
+
+function openFeedback(msg: FeedbackTarget) {
+  feedbackTarget.value = msg
+  feedbackReason.value = ''
+}
+
+async function submitFeedback() {
+  const msg = feedbackTarget.value
+  if (!msg) return
+  try {
+    await sendChatFeedback({
+      question: questionBefore(msg.id),
+      verdict: 'down',
+      reason: feedbackReason.value.trim() || undefined,
+      session_id: sessionId.value,
+      run_id: msg.runId || null,
+      trace_id: msg.traceId || null,
+    })
+    feedbackState[msg.id] = 'down'
+    feedbackTarget.value = null
+    ElMessage.success('已记录，将用于评测改进')
+  } catch (error) {
+    ElMessage.error(`反馈失败：${String(error)}`)
+  }
+}
+
+async function playAnswer(msg: { content: string }) {
+  if (!msg.content || speaking.value) return
+  speaking.value = true
+  try {
+    const blob = await synthesizeSpeech(msg.content, selectedVoice.value || undefined)
+    if (playbackUrl) URL.revokeObjectURL(playbackUrl)
+    playbackUrl = URL.createObjectURL(blob)
+    const audio = new Audio(playbackUrl)
+    await new Promise<void>((resolve, reject) => {
+      audio.onended = () => resolve()
+      audio.onerror = () => reject(new Error('音频播放失败'))
+      void audio.play().catch(reject)
+    })
+  } catch (error) {
+    activity.value.push({ kind: 'error', summary: String(error) })
+    showActivity.value = true
+  } finally {
+    speaking.value = false
+  }
+}
+
+/* ---------------- Slash 菜单 ---------------- */
 function useSuggestion(text: string) {
   message.value = text
   void nextTick(() => {
@@ -472,9 +737,7 @@ function onInput() {
   syncSlashMenu()
 }
 
-watch(message, () => {
-  syncSlashMenu()
-})
+watch(message, () => syncSlashMenu())
 
 function openSlashFromButton() {
   const el = inputRef.value
@@ -497,7 +760,9 @@ function openSlashFromButton() {
 }
 
 function stripSlashToken() {
-  message.value = message.value.replace(/(^|\s)\/[^\s]*$/, (_, sp) => (sp === ' ' ? ' ' : '')).replace(/\s+$/, '')
+  message.value = message.value
+    .replace(/(^|\s)\/[^\s]*$/, (_, sp) => (sp === ' ' ? ' ' : ''))
+    .replace(/\s+$/, '')
 }
 
 function pickSlashSkill(name: string) {
@@ -551,18 +816,33 @@ function onKeydown(e: KeyboardEvent) {
   }
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
-    void send()
+    void sendCurrent()
+  }
+}
+
+function toggleSettings() {
+  settingsOpen.value = !settingsOpen.value
+  if (settingsOpen.value && !kbOptions.value.length) {
+    void listKnowledgeBases()
+      .then((res) => {
+        kbOptions.value = res.items || []
+      })
+      .catch(() => {
+        kbOptions.value = []
+      })
   }
 }
 
 function onDocClick(e: MouseEvent) {
   const target = e.target as HTMLElement | null
-  if (!target?.closest('.composer')) {
+  if (!target?.closest('.composer') && !target?.closest('.head-menu')) {
     slashOpen.value = false
     settingsOpen.value = false
+    menuOpen.value = false
   }
 }
 
+/* ---------------- 语音 ---------------- */
 async function startRecording() {
   if (recording.value || transcribing.value || loading.value) return
   try {
@@ -636,30 +916,9 @@ function handlePrimaryAction() {
   } else if (recording.value) {
     finishRecording()
   } else if (message.value.trim()) {
-    void send()
+    void sendCurrent()
   } else {
     void startRecording()
-  }
-}
-
-async function playAnswer() {
-  if (!answer.value || speaking.value) return
-  speaking.value = true
-  try {
-    const blob = await synthesizeSpeech(answer.value, selectedVoice.value || undefined)
-    if (playbackUrl) URL.revokeObjectURL(playbackUrl)
-    playbackUrl = URL.createObjectURL(blob)
-    const audio = new Audio(playbackUrl)
-    await new Promise<void>((resolve, reject) => {
-      audio.onended = () => resolve()
-      audio.onerror = () => reject(new Error('音频播放失败'))
-      void audio.play().catch(reject)
-    })
-  } catch (error) {
-    activity.value.push({ kind: 'error', summary: String(error) })
-    showActivity.value = true
-  } finally {
-    speaking.value = false
   }
 }
 
@@ -674,129 +933,21 @@ function autoResize() {
   el.style.height = `${Math.min(el.scrollHeight, 160)}px`
 }
 
-async function scrollBottom() {
-  await nextTick()
-  const el = threadRef.value
-  if (el) el.scrollTop = el.scrollHeight
-}
-
-watch([activity, answer, pendingHitl], () => {
-  void scrollBottom()
-})
-
-function handleEvent(ev: ChatEvent) {
-  if (ev.type === 'intent') {
-    activity.value.push({ kind: 'intent', summary: summarize('intent', ev.data) })
-    showActivity.value = true
-  } else if (ev.type === 'strategy') {
-    sessionId.value = String(ev.data.session_id || sessionId.value || '')
-    persistCurrentSession()
-    rememberTrace(ev.data)
-    activity.value.push({ kind: 'strategy', summary: summarize('strategy', ev.data) })
-    if (langfuseUrl.value) {
-      activity.value.push({
-        kind: 'trace',
-        summary: '打开 Langfuse Trace',
-        href: langfuseUrl.value,
-      })
-    }
-  } else if (ev.type === 'thought') {
-    activity.value.push({ kind: 'thought', summary: summarize('thought', ev.data) })
-  } else if (ev.type === 'plan') {
-    activity.value.push({ kind: 'plan', summary: summarize('plan', ev.data) })
-  } else if (ev.type === 'agent_start' || ev.type === 'agent_end') {
-    activity.value.push({ kind: ev.type, summary: summarize(ev.type, ev.data) })
-  } else if (ev.type === 'hitl') {
-    pendingHitl.value = ev.data
-    sessionId.value = String(ev.data.session_id || sessionId.value || '')
-    persistCurrentSession()
-    rememberTrace(ev.data)
-    activity.value.push({ kind: 'hitl', summary: '等待人工确认' })
-  } else if (
-    ev.type === 'tool_start' ||
-    ev.type === 'tool_end' ||
-    ev.type === 'skill_start' ||
-    ev.type === 'skill_end'
-  ) {
-    activity.value.push({ kind: ev.type, summary: summarize(ev.type, ev.data) })
-  } else if (ev.type === 'citation') {
-    activity.value.push({ kind: 'citation', summary: summarize('citation', ev.data) })
-  } else if (ev.type === 'token') {
-    answer.value += String(ev.data.text || '')
-  } else if (ev.type === 'final') {
-    pendingHitl.value = null
-    answer.value = String(ev.data.answer || answer.value)
-    if (ev.data.session_id) sessionId.value = String(ev.data.session_id)
-    rememberTrace(ev.data)
-    persistCurrentSession()
-  } else if (ev.type === 'error') {
-    rememberTrace(ev.data)
-    activity.value.push({ kind: 'error', summary: summarize('error', ev.data) })
-    showActivity.value = true
-  }
-}
-
-async function send() {
-  if (!message.value.trim() || loading.value) return
-  const payload = message.value
-    .replace(/(^|\s)\/[^\s]*$/, (_, sp) => (sp === ' ' ? ' ' : ''))
-    .trim()
-  if (!payload) return
-  loading.value = true
-  answer.value = ''
-  activity.value = []
-  langfuseUrl.value = null
-  pendingHitl.value = null
-  showActivity.value = false
-  slashOpen.value = false
-  settingsOpen.value = false
-  lastQuestion.value = payload
-  message.value = ''
-  void nextTick(autoResize)
-  try {
-    await streamChat(
-      {
-        message: payload,
-        session_id: sessionId.value || undefined,
-        strategy: strategy.value,
-        enable_rag: enableRag.value,
-        skills: selectedSkills.value,
-      },
-      handleEvent,
-    )
-  } catch (e) {
-    activity.value.push({ kind: 'error', summary: String(e) })
-    showActivity.value = true
-  } finally {
-    loading.value = false
-  }
-}
-
-async function resume(approved: boolean) {
-  if (!sessionId.value || loading.value) return
-  loading.value = true
-  try {
-    await resumeChat(
-      {
-        session_id: sessionId.value,
-        strategy: 'plan_execute',
-        approved,
-        message: lastQuestion.value,
-        enable_rag: enableRag.value,
-        plan_steps: planSteps.value.length ? planSteps.value : undefined,
-      },
-      handleEvent,
-    )
-  } catch (e) {
-    activity.value.push({ kind: 'error', summary: String(e) })
-    showActivity.value = true
-  } finally {
-    loading.value = false
-  }
-}
-
+/* ---------------- 生命周期 ---------------- */
 onMounted(async () => {
   document.addEventListener('click', onDocClick)
+
+  void refreshSessions(true)
+
+  const querySession = route.query.session
+  const restoreId = typeof querySession === 'string' && querySession ? querySession : lastActiveSessionId()
+  if (restoreId) {
+    await loadSession(restoreId)
+    if (!messages.value.length) rememberActiveSession(null)
+    autoFollow.value = true
+    void nextTick(() => jumpBottom())
+  }
+
   try {
     const res = await fetchSkills()
     skillOptions.value = res.items || []
@@ -819,6 +970,14 @@ onMounted(async () => {
   inputRef.value?.focus()
 })
 
+watch(
+  () => route.query.session,
+  (value) => {
+    const id = typeof value === 'string' ? value : ''
+    if (id && id !== sessionId.value) void selectSession(id)
+  },
+)
+
 onBeforeUnmount(() => {
   document.removeEventListener('click', onDocClick)
   if (recorder?.state === 'recording') {
@@ -831,331 +990,466 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.chat {
-  --chat-width: 720px;
+.chat-shell {
   display: flex;
   flex-direction: column;
-  height: calc(100% + var(--stage-pad-y) * 2);
-  margin: calc(var(--stage-pad-y) * -1) calc(var(--stage-pad-x) * -1);
-  width: calc(100% + var(--stage-pad-x) * 2);
-  max-width: none;
-  background: transparent;
+  height: 100%;
+  min-height: 0;
+  width: 100%;
+  background: var(--bg);
 }
 
+.chat-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+/* ---------------- 顶栏 ---------------- */
+.thread-head {
+  height: 56px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--border);
+}
+
+.thread-title {
+  font-weight: 600;
+  font-size: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.thread-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.session-id {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-2);
+}
+
+.icon-btn {
+  width: 30px;
+  height: 30px;
+  border: none;
+  background: none;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.12s;
+}
+
+.icon-btn:hover {
+  background: var(--bg-soft);
+  color: var(--ink);
+}
+
+.head-menu {
+  position: relative;
+}
+
+.menu-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  min-width: 140px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+  padding: 4px;
+  z-index: 30;
+}
+
+.menu-item {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  border: none;
+  background: none;
+  border-radius: 5px;
+  font-size: 13px;
+  text-align: left;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.menu-item:hover {
+  background: var(--bg-soft);
+}
+
+.menu-item.danger {
+  color: var(--danger);
+}
+
+.menu-item.danger:hover {
+  background: var(--danger-soft);
+}
+
+/* ---------------- 消息流 ---------------- */
 .thread {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow-y: auto;
+  position: relative;
   scrollbar-gutter: stable;
 }
 
 .welcome {
-  max-width: var(--chat-width);
-  margin: 0 auto;
-  padding: 16vh 24px 48px;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 40px 24px;
   text-align: center;
 }
 
 .welcome-mark {
-  width: 52px;
-  height: 52px;
-  margin: 0 auto 18px;
-  display: grid;
-  place-items: center;
-  border-radius: 16px;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
   background: var(--accent);
   color: #fff;
-  font-family: var(--font-display);
-  font-size: 1.4rem;
-  font-weight: 600;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 22px;
+  margin-bottom: 8px;
 }
 
 .welcome-kicker {
-  margin: 0 0 12px !important;
-  color: var(--accent) !important;
-  font-size: 0.76rem !important;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+  font-size: 12px;
+  color: var(--muted-2);
   text-transform: uppercase;
+  letter-spacing: 0.08em;
 }
 
 .welcome h1 {
-  margin: 0 0 10px;
-  font-family: var(--font-display);
-  font-size: clamp(1.8rem, 3vw, 2.4rem);
+  font-size: 1.5rem;
   font-weight: 600;
-  letter-spacing: -0.03em;
-  color: var(--ink);
+  margin: 0;
 }
 
 .welcome p {
-  margin: 0 auto 28px;
-  max-width: 28rem;
   color: var(--muted);
-  line-height: 1.6;
-}
-
-.welcome p code {
-  font-family: var(--font-mono);
-  font-size: 0.9em;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: rgba(28, 25, 23, 0.06);
+  margin: 0 0 18px;
 }
 
 .suggestions {
   display: flex;
   flex-wrap: wrap;
-  justify-content: center;
   gap: 10px;
+  justify-content: center;
+  max-width: 640px;
 }
 
 .chip {
-  appearance: none;
-  border: 1px solid var(--line);
-  background: rgba(252, 252, 251, 0.9);
-  color: var(--ink-soft);
-  border-radius: 8px;
-  padding: 10px 14px;
-  font: inherit;
-  font-size: 0.88rem;
-  line-height: 1.35;
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--ink-2);
+  font-size: 13px;
   cursor: pointer;
-  text-align: left;
-  max-width: 300px;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: all 0.15s;
 }
 
 .chip:hover {
-  border-color: var(--line-strong);
-  background: #fff;
-  color: var(--ink);
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .column {
-  max-width: var(--chat-width);
+  max-width: 760px;
   margin: 0 auto;
-  padding: 28px 20px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
+  padding: 24px 32px 16px;
 }
 
+/* 用户消息：右侧对齐 + 轻气泡 + 头像 */
 .msg.user {
   display: flex;
   justify-content: flex-end;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 0 0 24px;
 }
 
 .msg.user .bubble {
-  max-width: 82%;
-  padding: 11px 14px;
-  border-radius: 12px 12px 3px 12px;
-  background: var(--accent);
-  color: #fff;
-  font-size: 0.98rem;
-  line-height: 1.55;
+  background: var(--bg-soft);
+  border-radius: 12px 2px 12px 12px;
+  padding: 10px 14px;
+  max-width: 85%;
   white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 14.5px;
 }
 
-.msg.assistant {
+.msg.user .avatar.user {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
   display: grid;
-  grid-template-columns: 32px 1fr;
-  gap: 12px;
-  align-items: start;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+/* 助手消息：左侧无气泡全宽（利于长文阅读） */
+.msg.assistant {
+  display: flex;
+  gap: 14px;
+  padding: 0 0 28px;
 }
 
 .avatar {
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
   display: grid;
   place-items: center;
-  background: var(--accent-wash);
-  color: var(--accent);
-  font-family: var(--font-display);
-  font-weight: 600;
-  font-size: 0.95rem;
+  font-size: 13px;
+  font-weight: 700;
+  flex-shrink: 0;
 }
 
-.prose {
-  font-size: 1rem;
-  line-height: 1.8;
-  color: var(--ink);
-  white-space: pre-wrap;
-  padding-top: 4px;
+.content {
+  min-width: 0;
+  flex: 1;
+  font-size: 14.5px;
+  line-height: 1.7;
+}
+
+.cursor {
+  display: inline-block;
+  width: 7px;
+  height: 16px;
+  margin-left: 2px;
+  vertical-align: -2px;
+  background: var(--accent);
+  animation: blink 1s step-start infinite;
+}
+
+@keyframes blink {
+  50% { opacity: 0; }
+}
+
+.interrupted {
+  padding: 10px 14px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 13.5px;
+}
+
+.interrupted-note {
+  margin-top: 8px;
+  color: var(--danger);
+  font-size: 12.5px;
 }
 
 .answer-actions {
   display: flex;
-  gap: 8px;
   align-items: center;
-  margin-top: 14px;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 10px;
+  opacity: 0;
+  transition: opacity 0.15s;
 }
 
-.answer-action,
-.voice-picker {
-  appearance: none;
-  border: 1px solid var(--line);
-  background: #fff;
-  color: var(--ink-soft);
+.msg.assistant:hover .answer-actions,
+.answer-actions:focus-within {
+  opacity: 1;
+}
+
+.answer-action {
+  border: none;
+  background: none;
+  padding: 5px 9px;
   border-radius: 6px;
-  padding: 6px 10px;
-  font: inherit;
-  font-size: 0.76rem;
+  font-size: 12px;
+  color: var(--muted);
   cursor: pointer;
+  transition: all 0.12s;
+}
+
+.answer-action:hover {
+  background: var(--bg-soft);
+  color: var(--ink);
+}
+
+.answer-action.voted {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.answer-action:disabled {
+  cursor: default;
+  opacity: 0.8;
 }
 
 .voice-picker {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  font-size: 12px;
   color: var(--muted);
 }
 
 .voice-picker select {
-  border: 0;
-  background: transparent;
-  color: var(--ink-soft);
-  font: inherit;
-  font-size: 0.76rem;
-  outline: none;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--ink-2);
+  font-size: 12px;
+  padding: 2px 6px;
 }
 
-.typing {
-  display: flex;
-  gap: 5px;
-  padding: 12px 0;
-}
-
-.typing span {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--muted);
-  opacity: 0.45;
-  animation: blink 1.2s infinite ease-in-out;
-}
-
-.typing span:nth-child(2) { animation-delay: 0.15s; }
-.typing span:nth-child(3) { animation-delay: 0.3s; }
-
-@keyframes blink {
-  0%, 80%, 100% { opacity: 0.25; transform: translateY(0); }
-  40% { opacity: 0.9; transform: translateY(-2px); }
-}
-
+/* ---------------- 执行过程 ---------------- */
 .activity {
-  margin-left: 44px;
+  margin: 0 0 20px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-alt);
+  font-size: 13px;
 }
 
 .activity-toggle {
-  appearance: none;
-  border: 1px solid var(--line);
-  background: transparent;
-  border-radius: 8px;
-  padding: 6px 12px;
-  font: inherit;
-  font-size: 0.78rem;
-  color: var(--muted);
-  cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+  padding: 0;
 }
 
 .activity-toggle:hover {
-  color: var(--ink-soft);
-  border-color: var(--line-strong);
+  color: var(--ink);
 }
 
 .count {
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  opacity: 0.8;
+  background: var(--bg-soft);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 11.5px;
+  color: var(--muted);
 }
 
 .activity-list {
   list-style: none;
   margin: 10px 0 0;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: rgba(252, 252, 251, 0.7);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .activity-list li {
-  display: grid;
-  grid-template-columns: 52px 1fr;
-  gap: 10px;
-  padding: 6px 0;
-  font-size: 0.82rem;
-  line-height: 1.45;
-  color: var(--ink-soft);
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
 }
 
-.activity-list li + li {
-  border-top: 1px solid rgba(221, 217, 211, 0.6);
+.activity-list .tag {
+  flex-shrink: 0;
 }
 
-.tag {
-  font-size: 0.68rem;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  font-weight: 600;
-  color: var(--muted);
-}
-
-.activity-list .thought .tag { color: var(--thought); }
-.activity-list .tool_start .tag,
-.activity-list .tool_end .tag { color: var(--tool); }
-.activity-list .skill_start .tag,
-.activity-list .skill_end .tag { color: var(--skill); }
-.activity-list .error .tag { color: var(--danger); }
+.activity-list li.intent .tag { background: var(--accent-soft); color: var(--accent); }
+.activity-list li.tool .tag { background: var(--warn-soft); color: var(--warn); }
+.activity-list li.skill .tag { background: var(--ok-soft); color: var(--ok); }
+.activity-list li.error .tag { background: var(--danger-soft); color: var(--danger); }
 
 .detail {
+  color: var(--ink-2);
   min-width: 0;
-  word-break: break-word;
+  word-break: break-all;
 }
 
-.detail.link,
-.trace-link {
-  color: var(--accent, #2f6f5e);
+.detail.link {
+  color: var(--accent);
+}
+
+.detail.link:hover {
   text-decoration: underline;
-  text-underline-offset: 2px;
 }
 
 .trace-link-wrap {
-  margin: 8px 0 0;
-  font-size: 0.8rem;
+  margin: 10px 0 0;
 }
 
+.trace-link {
+  color: var(--accent);
+  font-size: 12.5px;
+}
+
+.trace-link:hover {
+  text-decoration: underline;
+}
+
+/* ---------------- HITL ---------------- */
 .hitl {
-  margin-left: 44px;
-  padding: 16px;
-  border-radius: 14px;
-  border: 1px solid var(--line-strong);
-  border-left: 3px solid var(--accent);
-  background: var(--accent-wash);
+  margin: 0 0 24px;
+  padding: 16px 18px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
 }
 
 .hitl-head {
-  font-family: var(--font-display);
   font-weight: 600;
+  color: var(--accent);
   margin-bottom: 10px;
 }
 
 .plan {
   margin: 0 0 12px;
-  padding-left: 1.2rem;
-  color: var(--ink-soft);
-  line-height: 1.55;
+  padding-left: 20px;
+  color: var(--ink-2);
+  font-size: 13.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .hitl pre {
   margin: 0 0 12px;
-  white-space: pre-wrap;
+  padding: 10px 12px;
+  background: var(--bg);
+  border-radius: var(--radius-sm);
   font-family: var(--font-mono);
   font-size: 12px;
+  overflow: auto;
+  white-space: pre-wrap;
 }
 
 .hitl-actions {
@@ -1164,399 +1458,627 @@ onBeforeUnmount(() => {
 }
 
 .btn {
-  appearance: none;
-  border: 1px solid transparent;
-  border-radius: 10px;
-  padding: 8px 14px;
-  font: inherit;
-  font-size: 0.88rem;
-  font-weight: 600;
+  padding: 7px 14px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
-}
-
-.btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
+  border: 1px solid transparent;
+  transition: all 0.15s;
 }
 
 .btn.primary {
   background: var(--accent);
-  color: #f5f5f4;
+  color: #fff;
 }
 
-.btn.primary:hover:not(:disabled) {
-  background: var(--accent-hover);
+.btn.primary:hover {
+  background: var(--accent-2);
+}
+
+.btn.primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .btn.ghost {
-  background: transparent;
-  border-color: var(--line-strong);
-  color: var(--ink-soft);
+  color: var(--ink-2);
 }
 
+.btn.ghost:hover {
+  background: var(--bg-soft);
+}
+
+/* ---------------- 回到底部 ---------------- */
+.scroll-bottom {
+  position: sticky;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0 auto;
+  display: block;
+  padding: 7px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  cursor: pointer;
+  box-shadow: var(--shadow);
+  transition: all 0.15s;
+}
+
+.scroll-bottom:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* ---------------- 输入区 ---------------- */
 .dock {
   flex-shrink: 0;
-  padding: 12px 20px 18px;
-  background: linear-gradient(180deg, transparent, rgba(243, 244, 246, 0.9) 28%);
+  padding: 0 24px 12px;
 }
 
 .composer {
-  max-width: var(--chat-width);
+  max-width: 760px;
   margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px 10px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: #fff;
-  box-shadow: 0 10px 32px rgba(28, 25, 23, 0.08);
-  position: relative;
 }
 
 .voice-status {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  color: var(--muted);
-  background: rgba(28, 25, 23, 0.035);
-  border-radius: 7px;
-  font-size: 0.78rem;
+  gap: 10px;
+  padding: 8px 14px;
+  margin-bottom: 8px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 13px;
 }
-
-.voice-status.recording {
-  color: var(--danger);
-  background: rgba(155, 44, 44, 0.06);
-}
-
-.voice-cancel {
-  margin-left: auto;
-  border: 0;
-  background: transparent;
-  color: currentColor;
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.76rem;
-  font-weight: 600;
-  padding: 3px 2px;
-}
-
-.voice-cancel:hover { text-decoration: underline; }
 
 .voice-pulse {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: currentColor;
+  background: var(--accent);
+  animation: pulse 1.2s ease-in-out infinite;
 }
 
-.recording .voice-pulse { animation: pulse 1.1s infinite ease-in-out; }
-
 @keyframes pulse {
-  50% { transform: scale(1.5); opacity: 0.35; }
+  50% { transform: scale(1.6); opacity: 0.5; }
+}
+
+.voice-cancel {
+  margin-left: auto;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font-size: 12.5px;
+  cursor: pointer;
+  text-decoration: underline;
 }
 
 .skill-chips {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  margin-bottom: 8px;
 }
 
 .skill-chip {
-  appearance: none;
-  border: 1px solid var(--line);
-  background: var(--accent-wash);
-  color: var(--accent);
-  border-radius: 8px;
-  padding: 4px 8px;
-  font: inherit;
-  font-size: 0.75rem;
-  font-weight: 600;
-  cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-}
-
-.skill-chip:hover {
-  border-color: var(--accent);
-}
-
-.skill-chip span {
-  opacity: 0.7;
-  font-size: 0.85rem;
-  line-height: 1;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  cursor: pointer;
 }
 
 .input-wrap {
   position: relative;
 }
 
+textarea {
+  width: 100%;
+  resize: none;
+  overflow-y: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 14.5px;
+  line-height: 1.55;
+  padding: 12px 14px 8px;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+  max-height: 160px;
+}
+
+textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+textarea::placeholder {
+  color: var(--muted-2);
+}
+
+textarea:disabled {
+  opacity: 0.6;
+}
+
+/* Slash 技能菜单 */
 .slash-pop {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: calc(100% + 10px);
-  max-height: 240px;
-  overflow: auto;
+  bottom: calc(100% + 8px);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
   padding: 6px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: #fff;
-  box-shadow: 0 12px 32px rgba(28, 25, 23, 0.12);
-  z-index: 30;
+  z-index: 20;
+  max-height: 280px;
+  overflow-y: auto;
 }
 
 .slash-head {
-  padding: 6px 10px 8px;
-  font-size: 0.7rem;
-  letter-spacing: 0.06em;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  color: var(--muted-2);
   text-transform: uppercase;
-  color: var(--muted);
-  font-weight: 600;
+  letter-spacing: 0.05em;
 }
 
 .slash-item {
-  appearance: none;
-  width: 100%;
-  border: 0;
-  background: transparent;
-  text-align: left;
-  padding: 8px 10px;
-  border-radius: 10px;
-  cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  font: inherit;
+  gap: 1px;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: none;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
 }
 
-.slash-item:hover,
-.slash-item.on {
-  background: rgba(26, 77, 62, 0.08);
+.slash-item.on,
+.slash-item:hover {
+  background: var(--bg-soft);
 }
 
 .slash-item strong {
-  font-size: 0.88rem;
-  font-weight: 600;
+  font-size: 13.5px;
   color: var(--ink);
-  font-family: var(--font-mono);
 }
 
 .slash-item em {
   font-style: normal;
-  font-size: 0.75rem;
+  font-size: 12px;
   color: var(--muted);
-  line-height: 1.4;
 }
 
-.slash-empty {
-  padding: 14px 10px;
-  color: var(--muted);
-  font-size: 0.84rem;
-}
-
+.slash-empty,
 .slash-note {
-  padding: 4px 10px 8px;
-  color: var(--muted);
-  font-size: 0.72rem;
-}
-
-.composer textarea {
-  width: 100%;
-  border: 0;
-  outline: none;
-  resize: none;
-  background: transparent;
-  font: inherit;
-  font-size: 1rem;
-  line-height: 1.5;
-  max-height: 160px;
-  min-height: 28px;
-  padding: 2px 4px;
-  color: var(--ink);
-}
-
-.composer textarea::placeholder {
+  padding: 10px;
+  font-size: 12.5px;
   color: var(--muted);
 }
 
+/* 底部工具行 */
 .composer-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding-top: 8px;
-  border-top: 1px solid rgba(221, 217, 211, 0.7);
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .tools {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 4px;
+  position: relative;
+  flex: 1;
   min-width: 0;
 }
 
 .composer-tool {
-  appearance: none;
-  border: 1px solid transparent;
-  background: rgba(28, 25, 23, 0.035);
-  color: var(--muted);
-  font: inherit;
-  font-size: 0.78rem;
-  padding: 7px 9px;
-  border-radius: 7px;
-  cursor: pointer;
-  line-height: 1;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  border: none;
+  background: none;
+  padding: 6px 10px;
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: all 0.12s;
 }
 
 .composer-tool:hover {
-  background: rgba(28, 25, 23, 0.07);
-  color: var(--ink-soft);
+  background: var(--bg-soft);
+  color: var(--ink);
 }
 
 .composer-tool.on {
-  background: var(--accent-wash);
+  background: var(--accent-soft);
   color: var(--accent);
 }
-
-.settings-trigger { position: relative; }
 
 .settings-pop {
   position: absolute;
   left: 0;
-  bottom: calc(100% + 12px);
-  width: min(330px, calc(100vw - 48px));
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: #fff;
-  box-shadow: 0 14px 36px rgba(28, 25, 23, 0.13);
-  z-index: 25;
+  bottom: calc(100% + 10px);
+  width: 300px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 14px;
+  z-index: 20;
 }
 
-.settings-section + .settings-section { margin-top: 12px; }
+.settings-section {
+  margin-bottom: 12px;
+}
+
+.settings-section:last-child {
+  margin-bottom: 0;
+}
 
 .settings-label {
   display: block;
-  margin-bottom: 7px;
+  font-size: 11.5px;
   color: var(--muted);
-  font-size: 0.72rem;
-  font-weight: 600;
+  margin-bottom: 6px;
 }
 
-.settings-options { display: flex; flex-wrap: wrap; gap: 5px; }
+.settings-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 
 .settings-options button {
-  appearance: none;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: #fff;
-  color: var(--muted);
-  padding: 6px 8px;
-  font: inherit;
-  font-size: 0.74rem;
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--ink-2);
+  font-size: 12.5px;
   cursor: pointer;
+  transition: all 0.12s;
 }
 
-.settings-options button.on { border-color: var(--accent); color: var(--accent); background: var(--accent-wash); }
+.settings-options button:hover {
+  border-color: var(--muted);
+}
 
-.send {
-  appearance: none;
-  width: auto;
-  height: 34px;
-  border: 0;
-  border-radius: 7px;
-  padding: 0 13px;
+.settings-options button.on {
   background: var(--accent);
-  color: #f5f5f4;
-  font-size: 0.8rem;
-  font-weight: 600;
-  line-height: 1;
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.kb-options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.kb-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink-2);
   cursor: pointer;
-  display: grid;
-  place-items: center;
+  padding: 4px 6px;
+  border-radius: 5px;
+}
+
+.kb-option:hover {
+  background: var(--bg-soft);
+}
+
+.kb-option input {
+  accent-color: var(--accent);
+}
+
+/* 发送/语音合一圆钮 */
+.send {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: none;
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s;
   flex-shrink: 0;
+  padding: 0;
 }
 
-.send:hover:not(:disabled) {
-  background: var(--accent-hover);
+.send .ic {
+  width: 16px;
+  height: 16px;
+  display: block;
 }
 
-.send.is-voice {
-  min-width: 58px;
-  background: var(--ink);
+.send:hover {
+  background: var(--accent-2);
 }
-
-.send.is-voice:hover:not(:disabled) { background: #000; }
-
-.send.is-cancel {
-  background: var(--danger);
-}
-
-.send.is-cancel:hover:not(:disabled) { background: #7f1d1d; }
 
 .send:disabled {
-  opacity: 0.35;
+  background: var(--accent);
+  opacity: 0.55;
   cursor: not-allowed;
 }
 
-.hint {
-  max-width: var(--chat-width);
-  margin: 8px auto 0;
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 0.72rem;
+/* 加载 spinner */
+.send .spin {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
+  animation: spin 0.7s linear infinite;
+  display: block;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 空输入 = 语音（中性圆钮）；转写中 = 取消（红） */
+.send.is-voice {
+  background: var(--bg-soft);
   color: var(--muted);
+  border: 1px solid var(--border);
 }
 
-.session-id {
+.send.is-voice:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.send.is-cancel {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.send.is-cancel:hover {
+  background: var(--danger);
+  color: #fff;
+}
+
+/* 录音中：红色脉动 */
+.send.is-recording {
+  background: var(--danger);
+  color: #fff;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(220, 38, 38, 0);
+  }
+}
+
+.hint {
+  margin: 8px 0 0;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--muted-2);
+}
+
+/* ---------------- 反馈弹窗 ---------------- */
+.feedback-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(0, 0, 0, 0.45);
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.feedback-card {
+  width: min(440px, 100%);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 22px;
+}
+
+.feedback-card h3 {
+  margin: 0 0 6px;
+  font-size: 15.5px;
+}
+
+.feedback-sub {
+  margin: 0 0 14px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.feedback-card textarea {
+  max-height: none;
+  overflow-y: auto;
+  padding: 10px 12px;
+  font-size: 13.5px;
+}
+
+.feedback-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+/* ---------------- Markdown 渲染 ---------------- */
+.prose :deep(p) {
+  margin: 0 0 10px;
+}
+
+.prose :deep(> :last-child) {
+  margin-bottom: 0;
+}
+
+.prose :deep(h1),
+.prose :deep(h2),
+.prose :deep(h3),
+.prose :deep(h4) {
+  margin: 18px 0 8px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.prose :deep(h1) { font-size: 1.25rem; }
+.prose :deep(h2) { font-size: 1.12rem; }
+.prose :deep(h3) { font-size: 1rem; }
+.prose :deep(h4) { font-size: 0.92rem; }
+
+.prose :deep(ul),
+.prose :deep(ol) {
+  margin: 0 0 10px;
+  padding-left: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.prose :deep(a) {
+  color: var(--accent);
+}
+
+.prose :deep(a:hover) {
+  text-decoration: underline;
+}
+
+.prose :deep(blockquote) {
+  margin: 0 0 10px;
+  padding: 8px 14px;
+  border-left: 3px solid var(--accent);
+  background: var(--bg-alt);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  color: var(--ink-2);
+}
+
+.prose :deep(code) {
   font-family: var(--font-mono);
+  font-size: 12.5px;
+  background: var(--bg-soft);
+  border-radius: 4px;
+  padding: 1px 5px;
 }
 
-@media (max-width: 860px) {
-  .column,
-  .welcome {
-    padding-left: 14px;
-    padding-right: 14px;
-  }
-  .activity,
-  .hitl {
-    margin-left: 0;
-  }
-  .msg.assistant {
-    grid-template-columns: 28px 1fr;
-  }
-  .dock {
-    padding: 8px 12px 14px;
-  }
-  .composer {
-    padding-left: 12px;
-    padding-right: 12px;
-  }
-  .composer-bar {
-    gap: 6px;
-  }
-  .tools {
-    gap: 4px;
-  }
-  .composer-tool {
-    padding: 7px;
-  }
-  .send {
-    min-width: 46px;
-    padding: 0 8px;
-    font-size: 0.74rem;
-  }
-  .hint {
-    flex-direction: column;
-    align-items: flex-start;
-  }
+.prose :deep(table) {
+  border-collapse: collapse;
+  margin: 0 0 12px;
+  font-size: 13px;
+  width: 100%;
+}
+
+.prose :deep(th),
+.prose :deep(td) {
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  text-align: left;
+}
+
+.prose :deep(th) {
+  background: var(--bg-soft);
+  font-weight: 600;
+}
+
+.prose :deep(.code-block-wrap) {
+  position: relative;
+  margin: 0 0 12px;
+}
+
+.prose :deep(.code-block-wrap .code-lang) {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  font-size: 11px;
+  color: rgba(236, 235, 232, 0.55);
+  font-family: var(--font-mono);
+  pointer-events: none;
+}
+
+.prose :deep(.code-block-wrap .code-copy) {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  border: none;
+  background: rgba(28, 25, 23, 0.35);
+  color: #e7e5e4;
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.prose :deep(.code-block-wrap:hover .code-copy) {
+  opacity: 1;
+}
+
+.prose :deep(.code-block-wrap .code-copy:hover) {
+  background: rgba(28, 25, 23, 0.55);
+}
+
+.prose :deep(.code-block-wrap pre) {
+  padding-top: 30px;
+}
+
+.prose :deep(pre code) {
+  background: none;
+  padding: 0;
+  font-size: 12.5px;
+}
+
+.prose :deep(hr) {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 14px 0;
+}
+
+.prose :deep(img) {
+  max-width: 100%;
+  border-radius: var(--radius-sm);
+}
+
+/* ---------------- 窄屏 ---------------- */
+@media (max-width: 640px) {
+  .thread-head { padding: 0 14px; }
+  .column { padding: 18px 14px 12px; }
+  .dock { padding: 0 14px 10px; }
+  .msg.user .bubble { max-width: 92%; }
+  .settings-pop { width: min(300px, calc(100vw - 60px)); }
 }
 </style>

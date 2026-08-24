@@ -1,12 +1,39 @@
-"""稀疏特征：BM25 风格 TF 加权稀疏向量（固定哈希桶，可与 Milvus SPARSE 对齐）。"""
+"""稀疏特征：BM25 风格 TF 加权稀疏向量（固定哈希桶，可与 Milvus SPARSE 对齐）。
+
+SparseEncoder 协议允许替换为学习型 sparse（如 bge-m3）；默认实现为
+确定性哈希 BM25，Milvus SPARSE 写入格式保持 dict[int, float]。
+"""
 
 from __future__ import annotations
 
 import hashlib
 import math
 import re
+from typing import Protocol
 
 SPARSE_DIM = 65536
+
+
+class SparseEncoder(Protocol):
+    """稀疏向量编码器接口（同步即可，纯计算无 IO）。"""
+
+    def encode(self, text: str) -> dict[int, float]: ...
+
+
+class HashBM25SparseEncoder:
+    """默认实现：稳定哈希桶 BM25 TF 分量。"""
+
+    def __init__(self, *, dim: int = SPARSE_DIM, k1: float = 1.5, b: float = 0.75) -> None:
+        self.dim = dim
+        self.k1 = k1
+        self.b = b
+
+    def encode(self, text: str) -> dict[int, float]:
+        return bm25_sparse(text, dim=self.dim, k1=self.k1, b=self.b)
+
+
+def default_sparse_encoder() -> SparseEncoder:
+    return HashBM25SparseEncoder()
 
 
 def tokenize(text: str) -> list[str]:

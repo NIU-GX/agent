@@ -1,28 +1,46 @@
-"""同步检索编排：Understand → Rewrite → Hybrid → RRF → Rerank → Context Build。"""
+"""同步检索编排：Understand → Rewrite → Recall(多路) → Fuse → Rerank → Diversify → Context。
+
+三路召回（dense/sparse/lexical）显式化为 RecallLeg 列表，单路失败自动降级；
+每阶段耗时与候选数写入 RetrievalDiagnostics，供 SSE 下发与离线评测复用。
+"""
 
 from __future__ import annotations
 
 import asyncio
 import math
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from shared.config import settings
 from shared.logging import get_logger
+from shared.schemas import RagErrorCode
 
-from rag.models import RetrievalHit, RetrievalResult
+from rag.models import (
+    LegStats,
+    RetrievalDiagnostics,
+    RetrievalHit,
+    RetrievalResult,
+    StageTiming,
+)
+from rag.retrieve.fusion import (  # noqa: F401 — reciprocal_rank_fusion 保持旧导入面
+    RrfFusion,
+    build_fusion,
+    mmr_diversify,
+    reciprocal_rank_fusion,
+)
 from rag.sparse import bm25_sparse, tokenize
 
 logger = get_logger(__name__)
 
 
 class DenseSearcher(Protocol):
-    async def search(self, vector: list[float], top_k: int, *, scope: "RetrievalScope | None" = None) -> list[RetrievalHit]: ...
+    async def search(self, vector: list[float], top_k: int, *, scope: RetrievalScope | None = None) -> list[RetrievalHit]: ...
 
 
 class SparseSearcher(Protocol):
-    async def search(self, sparse: dict[int, float], top_k: int, *, scope: "RetrievalScope | None" = None) -> list[RetrievalHit]: ...
+    async def search(self, sparse: dict[int, float], top_k: int, *, scope: RetrievalScope | None = None) -> list[RetrievalHit]: ...
 
 
 class LexicalSearcher(Protocol):
@@ -42,7 +60,7 @@ class Reranker(Protocol):
 
 
 class ParentHydrator(Protocol):
-    async def hydrate(self, hits: list[RetrievalHit], scope: "RetrievalScope") -> list[RetrievalHit]: ...
+    async def hydrate(self, hits: list[RetrievalHit], scope: RetrievalScope) -> list[RetrievalHit]: ...
 
 
 @dataclass(frozen=True)
@@ -65,6 +83,11 @@ class RetrieveOptions:
         max_context_chars: int = 6000,
         rerank_mode: str | None = None,
         relevance_threshold: float = settings.rag_relevance_threshold,
+        fusion_mode: str = "rrf",
+        leg_weights: dict[str, float] | None = None,
+        use_mmr: bool = False,
+        mmr_lambda: float = 0.7,
+        diagnostics_enabled: bool = True,
     ) -> None:
         self.top_k_recall = top_k_recall
         self.top_k_rerank = top_k_rerank
@@ -75,6 +98,47 @@ class RetrieveOptions:
         self.max_context_chars = max_context_chars
         self.rerank_mode = rerank_mode or settings.rag_rerank_mode
         self.relevance_threshold = relevance_threshold
+        self.fusion_mode = fusion_mode
+        self.leg_weights = leg_weights
+        self.use_mmr = use_mmr
+        self.mmr_lambda = mmr_lambda
+        self.diagnostics_enabled = diagnostics_enabled
+
+
+class _DenseLeg:
+    name = "dense"
+
+    def __init__(self, embedder: QueryEmbedder, searcher: DenseSearcher) -> None:
+        self.embedder = embedder
+        self.searcher = searcher
+
+    async def search(self, query: str, top_k: int, *, scope: RetrievalScope | None) -> list[RetrievalHit]:
+        vec = (await self.embedder.embed([query]))[0]
+        return await self.searcher.search(vec, top_k, scope=scope)
+
+
+class _SparseLeg:
+    name = "sparse"
+
+    def __init__(self, searcher: SparseSearcher) -> None:
+        self.searcher = searcher
+
+    async def search(self, query: str, top_k: int, *, scope: RetrievalScope | None) -> list[RetrievalHit]:
+        return await self.searcher.search(bm25_sparse(query), top_k, scope=scope)
+
+
+class _LexicalLeg:
+    name = "lexical"
+
+    def __init__(self, searcher: LexicalSearcher) -> None:
+        self.searcher = searcher
+
+    async def search(self, query: str, top_k: int, *, scope: RetrievalScope | None) -> list[RetrievalHit]:
+        if scope is None:
+            return []
+        return await self.searcher.search(
+            query, top_k, tenant_id=scope.tenant_id, kb_ids=set(scope.kb_ids)
+        )
 
 
 class RetrieveService:
@@ -91,12 +155,17 @@ class RetrieveService:
         parent_hydrator: ParentHydrator | None = None,
         lexical: LexicalSearcher | None = None,
     ) -> None:
-        self.dense = dense
-        self.sparse = sparse
         self.embedder = embedder
         self.chat = chat
         self.reranker = reranker
         self.parent_hydrator = parent_hydrator
+        # 三路召回显式化；词法路在无存储时剔除
+        legs: list[Any] = [_DenseLeg(embedder, dense), _SparseLeg(sparse)]
+        if lexical is not None:
+            legs.append(_LexicalLeg(lexical))
+        self.legs = legs
+        self.dense = dense
+        self.sparse = sparse
         self.lexical = lexical
 
     async def retrieve(
@@ -105,22 +174,119 @@ class RetrieveService:
         opts = options or RetrieveOptions()
         if scope is not None and not scope.kb_ids:
             return RetrievalResult(query=query)
-        rewritten = await self._rewrite(query, opts)
-        lists = await asyncio.gather(*[self._hybrid_recall(q, opts, scope) for q in rewritten])
-        fused = reciprocal_rank_fusion(lists, k=opts.rrf_k)
+        diagnostics = RetrievalDiagnostics(fusion_mode=opts.fusion_mode) if opts.diagnostics_enabled else None
+        fusion = build_fusion(
+            mode=opts.fusion_mode, weights=opts.leg_weights, rrf_k=opts.rrf_k
+        )
+
+        rewritten, rewrite_ms = await self._timed(self._rewrite(query, opts))
+        if diagnostics:
+            diagnostics.stages.append(
+                StageTiming(stage="rewrite", ms=rewrite_ms, candidates_out=len(rewritten))
+            )
+
+        per_query_lists: list[list[RetrievalHit]] = []
+        for rewritten_query in rewritten:
+            fused_query, _recall_ms = await self._recall_one(rewritten_query, opts, scope, diagnostics)
+            per_query_lists.append(fused_query)
+
+        fused_total = RrfFusion(k=opts.rrf_k).fuse(per_query_lists) if len(per_query_lists) > 1 else (
+            per_query_lists[0] if per_query_lists else []
+        )
+        if diagnostics:
+            diagnostics.stages.append(
+                StageTiming(
+                    stage="fuse",
+                    candidates_in=sum(len(item) for item in per_query_lists),
+                    candidates_out=len(fused_total),
+                )
+            )
         if scope is not None:
-            fused = [h for h in fused if h.document_version_id in scope.active_version_ids]
-        reranked = await self._rerank(query, fused, opts)
+            fused_total = [h for h in fused_total if h.document_version_id in scope.active_version_ids]
+
+        reranked, rerank_ms = await self._timed(self._rerank(query, fused_total, opts))
+        if diagnostics:
+            diagnostics.stages.append(
+                StageTiming(
+                    stage="rerank",
+                    ms=rerank_ms,
+                    candidates_in=len(fused_total),
+                    candidates_out=len(reranked),
+                )
+            )
+            diagnostics.rerank_mode_effective = getattr(self, "_last_rerank_mode", None)
         if scope and self.parent_hydrator:
             reranked = await self.parent_hydrator.hydrate(reranked, scope)
+        if opts.use_mmr and reranked:
+            before = len(reranked)
+            reranked = mmr_diversify(
+                reranked, lam=opts.mmr_lambda, top_k=opts.top_k_rerank
+            )
+            if diagnostics:
+                diagnostics.mmr_enabled = True
+                diagnostics.stages.append(
+                    StageTiming(stage="mmr", candidates_in=before, candidates_out=len(reranked))
+                )
+
+        threshold_dropped = sum(1 for h in reranked if h.score < opts.relevance_threshold)
         reranked = [h for h in reranked if h.score >= opts.relevance_threshold]
         context = build_context(reranked, max_chars=opts.max_context_chars)
+        if diagnostics:
+            diagnostics.threshold_dropped = threshold_dropped
+            diagnostics.stages.append(
+                StageTiming(stage="context", candidates_in=len(reranked), candidates_out=len(reranked))
+            )
         return RetrievalResult(
             query=query,
             hits=reranked,
             rewritten_queries=rewritten,
             context_text=context,
+            diagnostics=diagnostics,
         )
+
+    async def _timed(self, coro):
+        started = time.perf_counter()
+        value = await coro
+        return value, (time.perf_counter() - started) * 1000
+
+    async def _recall_one(self, query: str, opts: RetrieveOptions, scope, diagnostics):
+        """单查询三路并行召回 + 融合；单路失败降级不阻塞其余路。"""
+        async def run_leg(leg):
+            started = time.perf_counter()
+            try:
+                hits = await leg.search(query, opts.top_k_recall, scope=scope)
+                stats = LegStats(hits=len(hits))
+                return hits, stats, (time.perf_counter() - started) * 1000
+            except Exception as exc:  # noqa: BLE001 — 单路降级
+                logger.warning("recall leg %s degraded: %s", leg.name, exc)
+                stats = LegStats(
+                    hits=0, degraded=True, error_code=RagErrorCode.RETRIEVAL_LEG_DEGRADED.value
+                )
+                return [], stats, (time.perf_counter() - started) * 1000
+
+        outcomes = await asyncio.gather(*[run_leg(leg) for leg in self.legs])
+        legs_hits: dict[str, list[RetrievalHit]] = {}
+        total_ms = 0.0
+        for leg, (hits, stats, elapsed) in zip(self.legs, outcomes):
+            legs_hits[leg.name] = hits
+            total_ms += elapsed
+            if diagnostics is not None:
+                diagnostics.legs.setdefault(leg.name, stats)
+                if stats.degraded and leg.name not in diagnostics.degraded_legs:
+                    diagnostics.degraded_legs.append(leg.name)
+        fused = build_fusion(mode=opts.fusion_mode, weights=opts.leg_weights, rrf_k=opts.rrf_k).fuse(
+            legs_hits
+        )
+        if diagnostics is not None:
+            diagnostics.stages.append(
+                StageTiming(
+                    stage="recall",
+                    ms=total_ms,
+                    candidates_in=sum(len(v) for v in legs_hits.values()),
+                    candidates_out=len(fused),
+                )
+            )
+        return fused, total_ms
 
     async def _rewrite(self, query: str, opts: RetrieveOptions) -> list[str]:
         queries = [query]
@@ -165,21 +331,6 @@ class RetrieveService:
                 unique.append(q)
         return unique
 
-    async def _hybrid_recall(
-        self, query: str, opts: RetrieveOptions, scope: RetrievalScope | None
-    ) -> list[RetrievalHit]:
-        vec = (await self.embedder.embed([query]))[0]
-        sparse = bm25_sparse(query)
-        sparse_task = (
-            self.lexical.search(query, opts.top_k_recall, tenant_id=scope.tenant_id, kb_ids=set(scope.kb_ids))
-            if self.lexical and scope is not None
-            else self.sparse.search(sparse, opts.top_k_recall, scope=scope)
-        )
-        dense_hits, sparse_hits = await asyncio.gather(
-            self.dense.search(vec, opts.top_k_recall, scope=scope), sparse_task
-        )
-        return reciprocal_rank_fusion([dense_hits, sparse_hits], k=opts.rrf_k)
-
     async def _rerank(
         self,
         query: str,
@@ -187,18 +338,24 @@ class RetrieveService:
         opts: RetrieveOptions,
     ) -> list[RetrievalHit]:
         if not opts.use_rerank or not hits:
+            self._last_rerank_mode = "off"
             return hits[: opts.top_k_rerank]
         candidates = hits[: max(opts.top_k_recall, opts.top_k_rerank)]
         if self.reranker:
             try:
-                return await self.reranker.rerank(query, candidates, opts.top_k_rerank)
+                ranked = await self.reranker.rerank(query, candidates, opts.top_k_rerank)
+                self._last_rerank_mode = "cross_encoder"
+                return ranked
             except Exception as exc:  # noqa: BLE001
                 logger.warning("reranker unavailable, fallback lexical: %s", exc)
         if opts.rerank_mode == "llm" and self.chat:
             try:
-                return await self._llm_rerank(query, candidates, opts.top_k_rerank)
+                ranked = await self._llm_rerank(query, candidates, opts.top_k_rerank)
+                self._last_rerank_mode = "llm"
+                return ranked
             except Exception as exc:  # noqa: BLE001
                 logger.warning("llm rerank failed, fallback lexical: %s", exc)
+        self._last_rerank_mode = "lexical"
         return lexical_rerank(query, candidates, top_k=opts.top_k_rerank)
 
     async def _llm_rerank(
@@ -254,21 +411,6 @@ def lexical_rerank(query: str, hits: list[RetrievalHit], *, top_k: int) -> list[
         scored.append(hit.model_copy(update={"score": new_score}))
     scored.sort(key=lambda h: h.score, reverse=True)
     return scored[:top_k]
-
-
-def reciprocal_rank_fusion(
-    rank_lists: list[list[RetrievalHit]],
-    *,
-    k: int = 60,
-) -> list[RetrievalHit]:
-    scores: dict[str, float] = {}
-    keep: dict[str, RetrievalHit] = {}
-    for hits in rank_lists:
-        for rank, hit in enumerate(hits, start=1):
-            scores[hit.chunk_id] = scores.get(hit.chunk_id, 0.0) + 1.0 / (k + rank)
-            keep[hit.chunk_id] = hit
-    ordered = sorted(scores.items(), key=lambda x: x[1], reverse=True)
-    return [keep[cid].model_copy(update={"score": score}) for cid, score in ordered]
 
 
 def build_context(hits: list[RetrievalHit], *, max_chars: int) -> str:

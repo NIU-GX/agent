@@ -1,0 +1,52 @@
+schema: spec-driven
+
+context: |
+  企业知识库问答 + 多工具 Agent 平台。
+  技术栈：Python 3 (FastAPI / LangGraph / uv workspace) + Vue3 + TypeScript + Vite + Element Plus；
+  异步 RAG（Milvus + OpenSearch hybrid 检索 + RabbitMQ 入库流水线）；
+  LLM 统一经 LiteLLM Proxy（限流 / 熔断 / fallback / 计费在 llm-gateway）；
+  Langfuse 全链路追踪；评测框架（Retrieval / Generation / Trajectory，DeepEval）；
+  部署：Compose / Helm 双模式。
+
+  分层：
+  - frontend/            Vue3 SPA，只经 /api/v1 访问后端
+  - backend/apps/api     FastAPI：对话 SSE、文档、Eval、Capabilities、提示词版本
+  - backend/apps/rag-worker  RabbitMQ 消费者：parse/chunk/embed/index
+  - backend/packages/agent-core   策略图（CoT / ReAct / Plan-and-Execute / Multi-Agent）、Tool/MCP/Skill
+  - backend/packages/{rag,llm-gateway,eval,shared}  对应能力包
+  - skills/              项目级 SKILL.md 技能包（启动种子，运行期以 DB 为准）
+
+  约定：
+  - 前端只经 /api/v1 与后端通信；API 变更需保持 SSE 兼容
+  - 工具调用经 ToolRegistry 门禁（解锁 / JSON Schema / 幂等），结果统一 ok + error_code/hint
+  - 文档与注释使用中文，提交信息用 conventional commits（feat/fix/chore...）
+  - 架构详情见 docs/architecture.md
+
+rules:
+  proposal:
+    - 明确列出 Non-goals
+    - 说明对现有 API/SSE 契约的影响
+  tasks:
+    - 任务拆分到可独立验证的粒度，每项含验证方式
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always include a "Non-goals" section
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing

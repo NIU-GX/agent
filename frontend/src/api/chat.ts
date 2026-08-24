@@ -1,7 +1,7 @@
 /**
- * 后端 SSE 对话 / HITL 恢复。
+ * 后端 SSE 对话 / HITL 恢复 / 会话历史。
  */
-import { API_BASE, authHeaders } from './http'
+import { API_BASE, apiDeleteJson, apiGet, apiPatchJson, apiPostJson, authHeaders } from './http'
 
 /** 业务侧 run 指针；完整轨迹见 langfuse_url。 */
 export type AgentRunPointer = {
@@ -59,6 +59,7 @@ export async function streamChat(
     enable_rag?: boolean | null
     session_id?: string
     skills?: string[]
+    knowledge_base_ids?: string[]
   },
   onEvent: (ev: ChatEvent) => void,
   signal?: AbortSignal,
@@ -70,6 +71,7 @@ export async function streamChat(
   }
   if (body.session_id) payload.session_id = body.session_id
   if (body.enable_rag !== undefined) payload.enable_rag = body.enable_rag
+  if (body.knowledge_base_ids?.length) payload.knowledge_base_ids = body.knowledge_base_ids
   const resp = await fetch(`${API_BASE}/chat/stream`, {
     method: 'POST',
     headers: authHeaders(true),
@@ -110,4 +112,57 @@ export async function resumeChat(
     signal,
   })
   await readSse(resp, onEvent)
+}
+
+/* ---------------- 会话历史（服务端事实源） ---------------- */
+
+export type ChatSessionSummary = {
+  id: string
+  title: string
+  created_at: string | null
+  updated_at: string | null
+}
+
+export type ChatMessageRecord = {
+  id: string
+  session_id: string
+  role: 'user' | 'assistant'
+  content: string
+  run_id: string | null
+  trace_id: string | null
+  created_at: string | null
+}
+
+export async function listChatSessions(limit = 100): Promise<ChatSessionSummary[]> {
+  const res = await apiGet<{ items: ChatSessionSummary[] }>(`/chat/sessions?limit=${limit}`)
+  return res.items || []
+}
+
+export async function listSessionMessages(sessionId: string): Promise<ChatMessageRecord[]> {
+  const res = await apiGet<{ items: ChatMessageRecord[] }>(
+    `/chat/sessions/${encodeURIComponent(sessionId)}/messages`,
+  )
+  return res.items || []
+}
+
+export async function renameChatSession(sessionId: string, title: string) {
+  return apiPatchJson<ChatSessionSummary>(`/chat/sessions/${encodeURIComponent(sessionId)}`, {
+    title,
+  })
+}
+
+export async function deleteChatSession(sessionId: string) {
+  return apiDeleteJson(`/chat/sessions/${encodeURIComponent(sessionId)}`)
+}
+
+export async function sendChatFeedback(body: {
+  question: string
+  verdict: 'up' | 'down'
+  reason?: string
+  kb_id?: string | null
+  session_id?: string | null
+  trace_id?: string | null
+  run_id?: string | null
+}) {
+  return apiPostJson<{ recorded: boolean; candidate?: unknown }>('/chat/feedback', body)
 }

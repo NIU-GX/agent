@@ -85,6 +85,8 @@ services:
     environment:
       - discovery.type=single-node
       - plugins.security.disabled=true
+      # 2.14 起镜像强制要求初始密码；本地栈已禁用安全插件，仅满足启动检查
+      - OPENSEARCH_INITIAL_ADMIN_PASSWORD=L0cal-Smoke#2026
       - OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m
     ports:
       - "9200:9200"
@@ -116,6 +118,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.worker
+    restart: unless-stopped
     env_file:
       - ../.env
     environment:
@@ -148,6 +151,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.api
+    restart: unless-stopped
     env_file:
       - ../.env
     environment:

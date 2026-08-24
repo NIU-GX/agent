@@ -1,28 +1,80 @@
-@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=IBM+Plex+Mono:wght@400;500&family=Public+Sans:wght@400;500;600&display=swap');
-
+/* 设计基座：语义 token 双主题体系（ChatGPT 式极简风）。
+   亮色为默认取值；[data-theme="dark"] 覆盖暗色。
+   视图样式只允许引用这里的语义变量，禁止硬编码色值。 */
 :root {
-  --ink: #1c1917;
-  --ink-soft: #3f3a36;
-  --muted: #6f6a64;
-  --paper: #f3f4f6;
-  --surface: #fcfcfb;
-  --line: #ddd9d3;
-  --line-strong: #c8c2ba;
-  --accent: #1a4d3e;
-  --accent-hover: #143c31;
-  --accent-wash: #e7f0ec;
-  --danger: #9b2c2c;
-  --thought: #5b534a;
-  --tool: #2a4a6b;
-  --skill: #1a4d3e;
-  --radius: 6px;
-  --font-display: 'Fraunces', Georgia, 'Times New Roman', serif;
-  --font-sans: 'Public Sans', 'Segoe UI', sans-serif;
-  --font-mono: 'IBM Plex Mono', ui-monospace, Menlo, monospace;
-  --shadow-soft: 0 1px 0 rgba(28, 25, 23, 0.04);
-  --ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --stage-pad-x: 32px;
-  --stage-pad-y: 28px;
+  /* 表面与线条 */
+  --bg: #ffffff;
+  --bg-alt: #f9f9f8;
+  --bg-soft: #f4f4f2;
+  --border: #ececec;
+  --border-soft: #f2f2f1;
+
+  /* 文字 */
+  --ink: #0d0d0d;
+  --ink-2: #3d3d3d;
+  --muted: #8a8a8a;
+  --muted-2: #b3b3b3;
+
+  /* 强调与状态 */
+  --accent: #2563eb;
+  --accent-2: #1d4ed8;
+  --accent-soft: #eff4ff;
+  --danger: #dc2626;
+  --danger-soft: #fef2f2;
+  --ok: #16a34a;
+  --ok-soft: #f0fdf4;
+  --warn: #d97706;
+  --warn-soft: #fffbeb;
+
+  /* 代码块：双主题恒为深底 */
+  --code-bg: #17171a;
+  --code-ink: #e7e5e4;
+  --code-kw: #c792ea;
+  --code-str: #9ecb9c;
+  --code-com: #8a857c;
+  --code-num: #f2b482;
+  --code-fn: #82aaff;
+  --code-var: #d7d3ea;
+
+  /* 阴影与几何 */
+  --shadow: 0 1px 3px rgba(0, 0, 0, 0.05), 0 8px 24px rgba(0, 0, 0, 0.04);
+  --radius: 10px;
+  --radius-sm: 7px;
+
+  --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'SF Mono', ui-monospace, 'JetBrains Mono', Menlo, Consolas, monospace;
+  --ease: cubic-bezier(0.4, 0, 0.2, 1);
+
+  color-scheme: light;
+}
+
+[data-theme='dark'] {
+  --bg: #0e0e0e;
+  --bg-alt: #161616;
+  --bg-soft: #1c1c1c;
+  --border: #262626;
+  --border-soft: #1f1f1f;
+
+  --ink: #f5f5f5;
+  --ink-2: #d4d4d4;
+  --muted: #8a8a8a;
+  --muted-2: #5c5c5c;
+
+  --accent: #3b82f6;
+  --accent-2: #60a5fa;
+  --accent-soft: #1e293b;
+  --danger: #f87171;
+  --danger-soft: #450a0a;
+  --ok: #4ade80;
+  --ok-soft: #052e16;
+  --warn: #fbbf24;
+  --warn-soft: #3a2a06;
+
+  --code-bg: #121215;
+
+  --shadow: 0 1px 3px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.25);
+
+  color-scheme: dark;
 }
 
 *,
@@ -33,7 +85,6 @@
 
 html {
   height: 100%;
-  /* 避免滚动条显隐导致整页（含侧栏）左右跳动 */
   scrollbar-gutter: stable;
 }
 
@@ -45,19 +96,18 @@ body,
 }
 
 body {
-  font-family: var(--font-sans);
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.55;
   color: var(--ink);
-  background:
-    radial-gradient(1200px 600px at 12% -10%, rgba(26, 77, 62, 0.06), transparent 55%),
-    radial-gradient(900px 500px at 100% 0%, rgba(42, 74, 107, 0.05), transparent 50%),
-    linear-gradient(165deg, #eef0f3 0%, #f5f4f1 42%, #eceff2 100%);
-  background-attachment: fixed;
+  background: var(--bg);
   -webkit-font-smoothing: antialiased;
 }
 
 button,
 input,
-textarea {
+textarea,
+select {
   font-family: inherit;
 }
 
@@ -66,36 +116,37 @@ a {
   text-decoration: none;
 }
 
+/* ---------------- Element Plus 桥接 ---------------- */
 .el-button--primary {
   --el-button-bg-color: var(--accent);
   --el-button-border-color: var(--accent);
-  --el-button-hover-bg-color: var(--accent-hover);
-  --el-button-hover-border-color: var(--accent-hover);
-  --el-button-active-bg-color: var(--accent-hover);
-  --el-button-active-border-color: var(--accent-hover);
+  --el-button-hover-bg-color: var(--accent-2);
+  --el-button-hover-border-color: var(--accent-2);
+  --el-button-active-bg-color: var(--accent-2);
+  --el-button-active-border-color: var(--accent-2);
   font-weight: 500;
-  letter-spacing: 0.01em;
 }
 
 .el-table {
-  --el-table-border-color: var(--line);
-  --el-table-header-bg-color: rgba(28, 25, 23, 0.02);
-  --el-table-row-hover-bg-color: rgba(26, 77, 62, 0.04);
-  background: transparent !important;
+  --el-table-border-color: var(--border);
+  --el-table-header-bg-color: var(--bg-soft);
+  --el-table-row-hover-bg-color: var(--bg-soft);
+  --el-table-tr-bg-color: var(--bg);
+  --el-table-bg-color: var(--bg);
+  background: var(--bg) !important;
   font-size: 13.5px;
 }
 
 .el-table th.el-table__cell {
   font-weight: 600;
   color: var(--muted);
-  letter-spacing: 0.02em;
 }
 
 .el-input__wrapper,
 .el-textarea__inner,
 .el-select__wrapper {
-  box-shadow: 0 0 0 1px var(--line) inset !important;
-  background: var(--surface) !important;
+  box-shadow: 0 0 0 1px var(--border) inset !important;
+  background: var(--bg) !important;
 }
 
 .el-input__wrapper.is-focus,
@@ -109,45 +160,103 @@ a {
   border-color: var(--accent) !important;
 }
 
+/* ---------------- 通用页面骨架 ---------------- */
 .page {
   width: 100%;
-  max-width: 1100px;
+  max-width: 1280px;
+  flex: 1;
 }
 
 .page-header {
-  margin-bottom: 24px;
+  margin-bottom: 20px;
 }
 
 .page-header h1 {
-  font-family: var(--font-display);
   font-weight: 600;
-  font-size: 1.85rem;
-  letter-spacing: -0.02em;
-  margin: 0 0 8px;
+  font-size: 1.35rem;
+  letter-spacing: -0.01em;
+  margin: 0 0 6px;
   color: var(--ink);
 }
 
 .page-header p {
   margin: 0;
   color: var(--muted);
-  font-size: 0.95rem;
+  font-size: 0.92rem;
   line-height: 1.55;
   max-width: 42rem;
 }
 
-.panel {
-  background: rgba(252, 252, 251, 0.92);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-soft);
+/* ---------------- 通用组件 ---------------- */
+.btn {
+  padding: 8px 16px;
+  border-radius: var(--radius-sm);
+  font-size: 13.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 0.15s;
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-family: inherit;
+  background: none;
+  color: inherit;
 }
 
+.btn-primary { background: var(--accent); color: #fff; }
+.btn-primary:hover { background: var(--accent-2); }
+.btn-ghost { color: var(--ink-2); }
+.btn-ghost:hover { background: var(--bg-soft); }
+.btn-outline { border-color: var(--border); color: var(--ink-2); background: var(--bg); }
+.btn-outline:hover { border-color: var(--muted); background: var(--bg-soft); }
+.btn-danger { color: var(--danger); }
+.btn-danger:hover { background: var(--danger-soft); }
+.btn-sm { padding: 5px 10px; font-size: 12.5px; }
+
+.card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.card-pad { padding: 20px; }
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  background: var(--bg-soft);
+  color: var(--muted);
+}
+
+.tag-ok { background: var(--ok-soft); color: var(--ok); }
+.tag-warn { background: var(--warn-soft); color: var(--warn); }
+.tag-danger { background: var(--danger-soft); color: var(--danger); }
+.tag-accent { background: var(--accent-soft); color: var(--accent); }
+
+/* 分页页脚：固定在页面最底部 */
+.page-foot {
+  flex-shrink: 0;
+  border-top: 1px solid var(--border);
+  padding: 12px 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--bg);
+}
+
+/* ---------------- 代码块与高亮（全局，供 Markdown 复用） ---------------- */
 .code-block {
   margin: 0;
-  padding: 16px 18px;
-  background: #1c1917;
-  color: #e7e5e4;
-  border-radius: var(--radius);
+  padding: 14px 16px;
+  background: var(--code-bg);
+  color: var(--code-ink);
+  border-radius: var(--radius-sm);
   font-family: var(--font-mono);
   font-size: 12.5px;
   line-height: 1.55;
@@ -155,13 +264,47 @@ a {
   white-space: pre-wrap;
 }
 
-@media (max-width: 860px) {
-  :root {
-    --stage-pad-x: 16px;
-    --stage-pad-y: 20px;
-  }
-
-  .page-header h1 {
-    font-size: 1.5rem;
-  }
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-section {
+  color: var(--code-kw);
 }
+
+.hljs-string,
+.hljs-attr,
+.hljs-quote,
+.hljs-addition {
+  color: var(--code-str);
+}
+
+.hljs-comment,
+.hljs-meta {
+  color: var(--code-com);
+  font-style: italic;
+}
+
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-deletion {
+  color: var(--code-num);
+}
+
+.hljs-title,
+.hljs-title.function_,
+.hljs-name,
+.hljs-built_in {
+  color: var(--code-fn);
+}
+
+.hljs-variable,
+.hljs-template-variable,
+.hljs-type,
+.hljs-params,
+.hljs-title.class_ {
+  color: var(--code-var);
+}
+
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 600; }

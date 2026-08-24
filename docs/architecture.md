@@ -152,13 +152,14 @@ flowchart LR
 ```
 
 - `rag.parse.small` 处理常规文件；`rag.parse.large` 按 `RAG_LARGE_FILE_THRESHOLD_BYTES` 路由，使用 lazy queue、`prefetch=1`、更长的 worker timeout 与数据库 lease。两队列都不设置消息 TTL。
-- `text` 走本地轻量解析；`multimodal` 与 `ocr` 经 `RAG_MINERU_API_URL` 调用 MinerU FastAPI。产物统一为 Markdown、页面结构与图片/表格资源元数据；生产环境应让 MinerU 和对象存储使用持久化共享输出目录或由适配器回存图片资产。
-- 切分策略为 `fixed`、`semantic`、`model`、`molecule`。`semantic` 以句子和词项相似度寻找边界；`model` 只允许返回原文字符边界；`molecule` 保留标题、段落、列表和表格等原子单元。所有子块带前后双向冗余，父块用于命中后的上下文回填。
-- 向量化只处理子块，按文本去重后批量请求 embedding，并校验输入长度和向量维度；`embedding_model` 与维度写入块元数据，防止不同模型误写入同一索引。
+- **阶段契约（V2）**：四阶段实现收敛到 `rag/pipeline/stages.py` 的 `IngestStage` 注册表，每阶段产出标准 `StageArtifact`（payload 指针 + 统计 + 血缘），随 `complete_stage` 落库（`ingest_stage_runs.stats_json / prev_payload_ref / duration_ms / error_code`）。`GET /api/v1/documents/versions/{id}/lineage` 可查全链路血缘。失败统一经 `classify_exception` 归类 `RagErrorCode`（见 §8.1 错误码表）。
+- `text` 走本地轻量解析（docx 按段落样式启发式映射标题级别；其余标记 `structure=fallback`）；`multimodal` 与 `ocr` 经 `RAG_MINERU_API_URL` 调用 MinerU FastAPI，content_list 归一化为 **section 树**（heading level/path + 页码区间），表格保留结构化 HTML。图片资产可配置 `RAG_MINERU_ASSET_BASE_URL` 回存 MinIO 并可选 VLM caption（`RAG_VLM_CAPTION_ENABLED`）。解析质量门禁（空文本/乱码率/最小长度）产出 `parse_quality=degraded` 标记；`RAG_PARSE_QUALITY_STRICT=true` 时阻断流水线。
+- 切分优先走 section 树区块（`fixed` 保持全文行为）：子块携带 `heading_path` 与页码定位；表格原子性（超限硬切计入 `table_split_count`）；双向冗余保留。可选上下文增强 `contextual_enrichment` 为子块生成一行摘要前置到向量化输入（命中返回仍为原文本，溯源不变；默认关）。
+- 向量化按 **token 总量**切批（LiteLLM tokenizer，退化 len/2 近似），批次失败自动减半重试至最小批（耗尽报 `embed_batch_exhausted`）；sparse 经 `SparseEncoder` 协议插拔（默认哈希 BM25）。**embedding 版本迁移**：`POST /knowledge-bases/{kb_id}/reindex` 克隆活跃文档版本从 parse 全量重跑，向量写入隔离 collection（`{base}__{version}` 命名），全部就绪后 `reindex/activate` 单事务切换生效版本；迁移期间检索始终读取单一集合不混检。
 
 `POST /knowledge-bases/{kb_id}/documents` 支持 multipart 字段：`parse_mode`（`text|multimodal|ocr`）、`parse_language`、`chunk_strategy`（`fixed|semantic|model|molecule`）、`child_chunk_size`、`parent_chunk_size`、`overlap_before`、`overlap_after` 与 `embedding_model`。策略会随入库任务持久化，重试和 replay 不会回退为默认值。
 
-Retrieve：rewrite → hybrid → RRF → rerank → context。
+Retrieve：rewrite → recall(dense/sparse/lexical 三路并行，单路降级) → fuse(RRF 默认 / 加权可选) → rerank(三级回退) → MMR(默认关) → context。每次检索产出 `RetrievalDiagnostics`（各阶段耗时/候选数/降级腿/阈值过滤数），SSE 在 final 前可下发 `rag.diagnostics` 事件（`RAG_SSE_DIAGNOSTICS` 开关，向后兼容）。
 
 ## 7. 网关与 Eval
 
@@ -169,17 +170,38 @@ Eval：Retrieval → Generation（**DeepEval** Faithfulness / AnswerRelevancy）
 （工具/技能轨迹；可选 DeepEval ToolCorrectness）。评判 LLM 经业务 `LLMGateway` → LiteLLM Proxy。
 CLI：`scripts/run_eval.py --mode mock|live`；CI 仅跑 mock + 阈值门禁（不调 DeepEval LLM）。
 
+**Eval Loop 闭环**：
+- 检索指标扩展 nDCG@k 与 chunk 级 context precision/recall；数据集支持 `golden_chunks`（chunk/heading_path 标注）与 `query_variants`（问法变体逐个评测取均值），旧格式兼容。
+- **badcase 归集**：用户负反馈（`POST /api/v1/chat/feedback`）与重排最高分低于 `RAG_BADCASE_MIN_TOP_SCORE` 自动写入 `eval_case_candidates` 表（同租户+库+问题按 `RAG_BADCASE_DEDUP_HOURS` 窗口去重；faithfulness 在线触发由开关控制默认关）。
+- **标注回流**：`GET/POST /api/v1/eval/cases` 审核（approve 带 golden_chunks）；批准案例经 `GET /api/v1/eval/dataset` 合并进离线数据集并携带 provenance（trace/session/reviewer）。`POST /eval/runs` 检索跑批自动合并 DB 已批准案例。
+- **参数变更回归**：`eval/runners/reindex_ab.py` 对同一数据集对比新旧参数检索指标（含退化样本明细），报告可落对象存储；发布前 live 门禁用 `make eval-live-gate`。
+
 ## 8. Observability（Langfuse）
 
 本地自托管 Langfuse v3（`deploy/langfuse/`，与主 Compose 隔离）。
 `LANGFUSE_ENABLED=true` 时，`AgentRuntime.run_stream` 经 Langfuse CallbackHandler 上报
 LangGraph LLM / tool span。
 
-**轨迹真相源 = Langfuse**（完整 LLM/tool span、耗时、回放）。
-业务 Postgres 表 `agent_runs` **只存指针**：`run_id` / `session_id` / `trace_id` / `langfuse_url` / `strategy` / `status`，
-在 SSE `strategy|final|error|hitl` 时 upsert；**不双写** tool args/results。
-评测或审计需要轨迹正文时，按 `langfuse_url` / `trace_id` 到 Langfuse 查看或按需导出。
-管理台提供 Langfuse 外链。生产可另用 Helm 部署 Langfuse，本仓库不捆绑。
+**RAG 链路观测（rag/observe.py）**：
+- 入库：worker 为每个 job 建一条 trace（trace_id=job_id），四阶段各一个 span，属性带阶段统计摘要与 error_code；未启用 Langfuse 时为零开销 stub。
+- 在线检索：final 时以会话 trace_id 挂 `rag.retrieve` 子 span（阶段耗时摘要 + 降级腿标记）。
+- 控制面指标：`GET /api/v1/metrics/rag` 聚合各阶段成败/平均耗时/错误分类维度与队列深度；`GET /api/v1/metrics/rag/prometheus` 提供 Prometheus 文本格式抓取端点。
+
+### 8.1 RAG 错误码表（shared/schemas.RagErrorCode）
+
+| 分类 | 含义 | hint |
+|------|------|------|
+| parse_unsupported_format | 文件类型不支持 | 换类型或 multimodal/ocr |
+| parse_empty_text | 无可提取文本 | 扫描件走 ocr |
+| parse_quality_degraded | 乱码率/长度门禁未过 | 检查源文件 |
+| chunk_input_limit_exceeded | 分片输入超限 | 调整块大小参数 |
+| embed_dim_mismatch | 维度与索引契约不符 | 校对 milvus_dim 与模型 |
+| embed_input_limit_exceeded | 超模型输入上限 | 调小 child_chunk_size |
+| embed_batch_exhausted | 减半重试耗尽 | replay 该 job |
+| retrieval_leg_degraded | 召回单路降级 | 检查对应存储可用性 |
+| infra_timeout / infra_error | 基础设施超时/未知 | 运维介入 |
+
+新增分类必须同步本表与枚举文档注释。
 
 ## 9. 部署
 

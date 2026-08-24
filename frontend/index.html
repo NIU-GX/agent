@@ -4,6 +4,22 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Agent Platform</title>
+    <script>
+      // 主题防闪烁：首帧前读偏好并应用（localStorage 可能被隐私模式禁用，需兜底）
+      ;(function () {
+        try {
+          var stored = localStorage.getItem('agent.theme')
+          var prefersDark =
+            window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+          var theme = stored === 'dark' || stored === 'light' ? stored : prefersDark ? 'dark' : 'light'
+          var root = document.documentElement
+          root.setAttribute('data-theme', theme)
+          if (theme === 'dark') root.classList.add('dark')
+        } catch (e) {
+          /* storage 被禁用时保持默认亮色 */
+        }
+      })()
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   </head>

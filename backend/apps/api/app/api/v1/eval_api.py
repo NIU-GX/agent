@@ -1,22 +1,30 @@
-"""Eval API：触发检索 / 生成 / 轨迹评测（生成层使用 DeepEval）。"""
+"""Eval API：触发检索 / 生成 / 轨迹评测；badcase 候选标注回流离线数据集。"""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from eval.metrics.generation import deepeval_generation_scores
 from eval.metrics.trajectory_deepeval import deepeval_tool_correctness
 from eval.runners.agent_eval import run_agent_trajectory_eval
 from eval.runners.generation_eval import run_generation_eval
-from eval.runners.rag_eval import run_retrieval_eval
+from eval.runners.rag_eval import load_rag_rows, run_retrieval_eval_rows
 from shared.schemas import AgentStrategy
 
 from app.core.security import require_api_key
 
 router = APIRouter()
+
+
+class CaseReviewRequest(BaseModel):
+    golden_chunks: list[str] = Field(default_factory=list, description="确认的正确来源块")
+    reviewed_by: str | None = None
 
 
 class EvalRunRequest(BaseModel):
@@ -39,13 +47,21 @@ async def run_eval(body: EvalRunRequest, request: Request, _: None = Depends(req
         async def _retrieve(q: str):
             return await container.retrieve.retrieve(q)
 
-        result = await run_retrieval_eval(path, _retrieve)
+        # 离线数据集 = 文件 + 已批准的回流案例（DB）
+        rows = load_rag_rows(path)
+        eval_cases = getattr(container, "eval_cases", None)
+        if eval_cases is not None:
+            rows = rows + await eval_cases.approved_dataset_rows()
+        result = await run_retrieval_eval_rows(rows, _retrieve)
         return {
             "kind": "retrieval",
             "engine": "builtin",
             "hit_at_k": result.hit_at_k,
             "recall_at_k": result.recall_at_k,
             "mrr": result.mrr,
+            "ndcg_at_k": result.ndcg_at_k,
+            "context_precision": result.context_precision,
+            "context_recall": result.context_recall,
             "n": result.n,
             "details": result.details,
         }
@@ -151,3 +167,79 @@ async def run_eval(body: EvalRunRequest, request: Request, _: None = Depends(req
         }
 
     raise HTTPException(status_code=400, detail=f"unknown kind: {body.kind}")
+
+
+@router.get("/eval/cases")
+async def list_eval_cases(
+    request: Request,
+    status: str = "pending",
+    limit: int = 100,
+    _: None = Depends(require_api_key),
+):
+    """候选案例列表（pending/approved/rejected）。"""
+    store = getattr(request.app.state.container, "eval_cases", None)
+    if store is None:
+        raise HTTPException(status_code=503, detail="eval case store unavailable")
+    return {"items": await store.list_cases(status=status, limit=limit)}
+
+
+@router.post("/eval/cases/{case_id}/approve")
+async def approve_eval_case(
+    case_id: str,
+    body: CaseReviewRequest,
+    request: Request,
+    _: None = Depends(require_api_key),
+):
+    """标注通过：确认 golden 来源后案例进入离线数据集（带溯源字段）。"""
+    store = getattr(request.app.state.container, "eval_cases", None)
+    if store is None:
+        raise HTTPException(status_code=503, detail="eval case store unavailable")
+    case = await store.review_case(
+        case_id,
+        approve=True,
+        golden_chunks=[str(c) for c in body.golden_chunks],
+        reviewed_by=body.reviewed_by,
+    )
+    if case is None:
+        raise HTTPException(status_code=404, detail="case not found")
+    return {"recorded": True, "case": case}
+
+
+@router.post("/eval/cases/{case_id}/reject")
+async def reject_eval_case(
+    case_id: str,
+    request: Request,
+    _: None = Depends(require_api_key),
+):
+    store = getattr(request.app.state.container, "eval_cases", None)
+    if store is None:
+        raise HTTPException(status_code=503, detail="eval case store unavailable")
+    case = await store.review_case(case_id, approve=False)
+    if case is None:
+        raise HTTPException(status_code=404, detail="case not found")
+    return {"recorded": False, "case": case}
+
+
+@router.get("/eval/dataset", response_class=PlainTextResponse)
+async def merged_dataset(
+    request: Request,
+    dataset: str = "rag_qa.jsonl",
+    include_db: bool = True,
+    _: None = Depends(require_api_key),
+):
+    """合并后的离线数据集 JSONL：文件行 + 已批准回流案例（含 provenance 溯源）。"""
+    import eval as eval_pkg
+
+    ds_dir = Path(eval_pkg.__file__).parent / "datasets"
+    path = ds_dir / dataset
+    if not path.exists():
+        raise HTTPException(status_code=404, detail=f"dataset not found: {dataset}")
+    rows: list[dict[str, Any]] = load_rag_rows(path)
+    if include_db:
+        store = getattr(request.app.state.container, "eval_cases", None)
+        if store is not None:
+            rows += await store.approved_dataset_rows()
+    return PlainTextResponse(
+        "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+        media_type="application/x-ndjson",
+    )

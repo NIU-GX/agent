@@ -41,6 +41,44 @@ class RagStage(str, Enum):
     INDEX = "index"
 
 
+class RagErrorCode(str, Enum):
+    """RAG 链路统一错误分类（对齐工具门禁 ok/error_code/hint 约定）。
+
+    新增分类必须同步更新 docs/architecture.md 的错误码表。
+    """
+
+    # --- 解析 ---
+    PARSE_UNSUPPORTED_FORMAT = "parse_unsupported_format"
+    PARSE_EMPTY_TEXT = "parse_empty_text"
+    PARSE_QUALITY_DEGRADED = "parse_quality_degraded"
+    PARSE_UPSTREAM_FAILED = "parse_upstream_failed"
+    # --- 分片 ---
+    CHUNK_SEGMENTER_FAILED = "chunk_segmenter_failed"
+    CHUNK_INPUT_LIMIT_EXCEEDED = "chunk_input_limit_exceeded"
+    # --- 向量化 ---
+    EMBED_DIM_MISMATCH = "embed_dim_mismatch"
+    EMBED_INPUT_LIMIT_EXCEEDED = "embed_input_limit_exceeded"
+    EMBED_BATCH_EXHAUSTED = "embed_batch_exhausted"
+    # --- 检索 ---
+    RETRIEVAL_LEG_DEGRADED = "retrieval_leg_degraded"
+    RETRIEVAL_ALL_LEGS_FAILED = "retrieval_all_legs_failed"
+    # --- 基础设施（跨阶段兜底）---
+    INFRA_TIMEOUT = "infra_timeout"
+    INFRA_STORAGE_UNAVAILABLE = "infra_storage_unavailable"
+    INFRA_ERROR = "infra_error"
+
+
+#: 每类错误的修复提示；无法修复的返回 None。
+RAG_ERROR_HINTS: dict[RagErrorCode, str] = {
+    RagErrorCode.PARSE_UNSUPPORTED_FORMAT: "使用受支持的文件类型，或切换 parse_mode=multimodal/ocr",
+    RagErrorCode.PARSE_EMPTY_TEXT: "文件无可提取文本；扫描件请使用 ocr 模式",
+    RagErrorCode.CHUNK_INPUT_LIMIT_EXCEEDED: "调大 child_chunk_size 或减小 parent_chunk_size",
+    RagErrorCode.EMBED_DIM_MISMATCH: "embedding 维度与索引契约不符；检查 milvus_dim 与模型配置",
+    RagErrorCode.EMBED_INPUT_LIMIT_EXCEEDED: "调小 child_chunk_size 或提高 max_input_chars",
+    RagErrorCode.EMBED_BATCH_EXHAUSTED: "embedding 服务持续失败；稍后 replay 该 job",
+}
+
+
 class MediaPublishMode(str, Enum):
     AUTO = "auto"
     MANUAL = "manual"
@@ -162,6 +200,7 @@ class UsageRecord(BaseModel):
     total_tokens: int = 0
     cost_usd: float = 0.0
     request_id: str | None = None
+    created_at: str | None = None
 
 
 class PromptVersionCreate(BaseModel):
@@ -253,3 +292,16 @@ class EnabledPatch(BaseModel):
     """通用启用/禁用。"""
 
     enabled: bool
+
+
+class ReindexRequest(BaseModel):
+    """embedding 模型迁移：全量重嵌并写入隔离版本集合。"""
+
+    model: str = Field(..., min_length=1, description="目标 embedding 模型名（经 LiteLLM Proxy）")
+    version: str = Field(
+        ...,
+        min_length=1,
+        max_length=64,
+        pattern=r"[A-Za-z0-9_.\-]+",
+        description="目标版本标识（用于隔离 collection 命名；不能为 default）",
+    )

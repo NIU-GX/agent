@@ -1,29 +1,32 @@
 # LiteLLM Proxy：厂商真 key 来自环境变量；业务侧只用 LITELLM_MASTER_KEY
+# 本地冒烟栈：上游为 OpenRouter（chat 已确认；embedding 能力待验证）
 model_list:
-  - model_name: gpt-4o-mini
+  # Agent/RAG 的 chat 模型（业务侧 LLM_CHAT_MODEL=stealth/ox-alpha）
+  - model_name: stealth/ox-alpha
     litellm_params:
-      model: openai/gpt-4o-mini
-      api_key: os.environ/OPENAI_API_KEY
+      model: openrouter/stealth/ox-alpha
 
-  - model_name: gpt-4o
+  # 免费备选：主模型 429（免费池日限）时自动降级，保障冒烟栈可用
+  - model_name: nvidia/nemotron-3-super-120b-a12b:free
     litellm_params:
-      model: openai/gpt-4o
-      api_key: os.environ/OPENAI_API_KEY
+      model: openrouter/nvidia/nemotron-3-super-120b-a12b:free
+  - model_name: google/gemma-4-31b-it:free
+    litellm_params:
+      model: openrouter/google/gemma-4-31b-it:free
 
+  # embedding：占位映射，OpenRouter 是否支持 /embeddings 验证后再定模型名
   - model_name: text-embedding-3-small
     litellm_params:
-      model: openai/text-embedding-3-small
-      api_key: os.environ/OPENAI_API_KEY
-
-  # 可选：配置 ANTHROPIC_API_KEY 后启用
-  - model_name: claude-3-5-sonnet
-    litellm_params:
-      model: anthropic/claude-3-5-sonnet-20241022
-      api_key: os.environ/ANTHROPIC_API_KEY
+      model: openrouter/baai/bge-m3
 
 litellm_settings:
   drop_params: true
   telemetry: false
+  num_retries: 1
+  fallbacks:
+    - stealth/ox-alpha:
+        - nvidia/nemotron-3-super-120b-a12b:free
+        - google/gemma-4-31b-it:free
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY

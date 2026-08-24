@@ -1,8 +1,19 @@
-"""入库流水线编排辅助：阶段顺序、状态映射、幂等键。"""
+"""入库流水线编排辅助：阶段顺序、状态映射、幂等键、V2 阶段契约。"""
 
 from __future__ import annotations
 
 from shared.schemas import DocumentStatus, RagStage
+
+from rag.pipeline.stages import (
+    STAGE_REGISTRY,
+    ChunkStage,
+    EmbedStage,
+    IndexStage,
+    IngestStage,
+    ParseStage,
+    StageArtifact,
+    StageContext,
+)
 
 STAGE_ORDER: list[RagStage] = [
     RagStage.PARSE,
@@ -31,3 +42,19 @@ def next_stage(stage: RagStage) -> RagStage | None:
 
 def idempotency_key(doc_id: str, stage: str, content_hash: str) -> str:
     return f"{doc_id}:{stage}:{content_hash}"
+
+
+__all__ = [
+    "STAGE_ORDER",
+    "STAGE_REGISTRY",
+    "STAGE_TO_DOC_STATUS",
+    "ChunkStage",
+    "EmbedStage",
+    "IndexStage",
+    "IngestStage",
+    "ParseStage",
+    "StageArtifact",
+    "StageContext",
+    "idempotency_key",
+    "next_stage",
+]

@@ -110,6 +110,8 @@ class Database:
 
     async def create_tables(self) -> None:
         # 确保扩展模型已注册到同一 Base.metadata
+        import shared.chat_store  # noqa: F401
+        import shared.eval_case_store  # noqa: F401
         import shared.mcp_store  # noqa: F401
         import shared.prompt_store  # noqa: F401
         import shared.rag_store  # noqa: F401
@@ -309,6 +311,33 @@ class PostgresUsageRecorder:
 
     def list_recent(self, limit: int = 100) -> List[Any]:
         return self._recent[-limit:]
+
+    async def list_recent_from_db(self, limit: int = 100) -> List[Any]:
+        """从 DB 按时间倒序取近期记录（含 created_at），供看板分页。"""
+        from shared.schemas import UsageRecord
+
+        async with self.db.session() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(UsageRow).order_by(UsageRow.created_at.desc()).limit(limit)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            return [
+                UsageRecord(
+                    model=row.model,
+                    prompt_tokens=row.prompt_tokens,
+                    completion_tokens=row.completion_tokens,
+                    total_tokens=row.total_tokens,
+                    cost_usd=row.cost_usd,
+                    request_id=row.request_id,
+                    created_at=row.created_at.isoformat() if row.created_at else None,
+                )
+                for row in rows
+            ]
 
     def summary(self) -> Dict[str, Union[int, float]]:
         return {

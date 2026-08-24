@@ -41,12 +41,22 @@ class ChunkOptions(BaseModel):
     overlap_before: int = Field(default=120, ge=0, le=4_000)
     overlap_after: int = Field(default=120, ge=0, le=4_000)
     semantic_threshold: float = Field(default=0.18, ge=0.0, le=1.0)
+    contextual_enrichment: bool = Field(
+        default=False, description="为子块生成一行上下文摘要前置到向量化输入（默认关）"
+    )
 
 
 class EmbeddingOptions(BaseModel):
     model: str | None = None
     batch_size: int = Field(default=32, ge=1, le=512)
     max_input_chars: int = Field(default=12_000, ge=256, le=100_000)
+    max_batch_tokens: int = Field(
+        default=8_192, ge=256, le=1_000_000, description="按 token 总量切批的上限"
+    )
+    target_version: str | None = Field(
+        default=None,
+        description="reindex 迁移目标 embedding 版本；设置后向量写入版本隔离集合",
+    )
 
 
 class IngestOptions(BaseModel):
@@ -96,6 +106,35 @@ class RetrievalHit(BaseModel):
     document_version_id: str | None = None
 
 
+class LegStats(BaseModel):
+    """单路召回统计。"""
+
+    hits: int = 0
+    degraded: bool = False
+    error_code: str | None = None
+
+
+class StageTiming(BaseModel):
+    """检索单阶段耗时与候选数。"""
+
+    stage: str
+    ms: float = 0.0
+    candidates_in: int = 0
+    candidates_out: int = 0
+
+
+class RetrievalDiagnostics(BaseModel):
+    """一次在线检索的结构化诊断数据（SSE / Eval 复用）。"""
+
+    stages: list[StageTiming] = Field(default_factory=list)
+    legs: dict[str, LegStats] = Field(default_factory=dict)
+    degraded_legs: list[str] = Field(default_factory=list)
+    fusion_mode: str = "rrf"
+    rerank_mode_effective: str | None = None
+    mmr_enabled: bool = False
+    threshold_dropped: int = 0
+
+
 class RetrievalResult(BaseModel):
     """检索编排最终输出，直接喂给 Agent / Eval。"""
 
@@ -103,6 +142,7 @@ class RetrievalResult(BaseModel):
     hits: list[RetrievalHit] = Field(default_factory=list)
     rewritten_queries: list[str] = Field(default_factory=list)
     context_text: str = ""
+    diagnostics: RetrievalDiagnostics | None = None
 
 
 class QueueMessage(BaseModel):

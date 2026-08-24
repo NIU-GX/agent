@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import asyncio
+import json
 from typing import Any
 
 from shared.config import settings
@@ -14,6 +14,13 @@ from rag.models import Chunk, RetrievalHit
 logger = get_logger(__name__)
 
 DEFAULT_DIM = 1536
+
+
+def versioned_collection(base: str, version: str | None) -> str:
+    """embedding 版本 → 隔离 collection 名；default 不加后缀。"""
+    if not version or version == "default":
+        return base
+    return f"{base}__{version}"
 
 
 class MilvusVectorStore:

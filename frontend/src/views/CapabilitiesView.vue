@@ -1,7 +1,7 @@
 <template>
-  <div class="caps page">
-    <header class="page-header head">
-      <div>
+  <div class="page">
+    <header class="page-head">
+      <div class="head-info">
         <h1>能力</h1>
         <p>Tool / Skill / MCP 动态注册与管理；写操作立即热注入运行时。</p>
       </div>
@@ -13,7 +13,7 @@
       </div>
     </header>
 
-    <div class="tabs-wrap panel">
+    <div class="seg-wrap">
       <div class="seg" role="tablist">
         <button
           v-for="t in tabs"
@@ -28,189 +28,189 @@
           {{ t.label }}
         </button>
       </div>
-
-      <div class="body" :aria-busy="loading">
-        <!-- Tools -->
-        <div v-show="tab === 'tools'" class="pane layout">
-          <aside class="list-panel">
-            <div v-if="loading && !tools.length" class="empty">加载中…</div>
-            <div v-else-if="!tools.length" class="empty">暂无工具</div>
-            <ul v-else class="list">
-              <li
-                v-for="item in tools"
-                :key="item.name"
-                class="row"
-                :class="{ 'is-active': selectedTool === item.name }"
-                @click="selectTool(item.name)"
-              >
-                <div class="row-top">
-                  <strong>{{ item.name }}</strong>
-                  <span class="tier">{{ item.source }}</span>
-                </div>
-                <p>{{ item.description || '—' }}</p>
-                <div class="meta">
-                  <span>{{ item.tier }}</span>
-                  <span :class="item.enabled ? 'on' : 'off'">{{ item.enabled ? '启用' : '禁用' }}</span>
-                </div>
-              </li>
-            </ul>
-          </aside>
-          <section v-if="toolDetail" class="detail-panel">
-            <div class="detail-head">
-              <div>
-                <h2>{{ toolDetail.name }}</h2>
-                <code class="key">{{ toolDetail.source }} · {{ toolDetail.tier }}</code>
-              </div>
-              <el-switch
-                :model-value="toolDetail.enabled"
-                :loading="toggling"
-                @change="(v: boolean) => toggleTool(toolDetail!.name, v)"
-              />
-            </div>
-            <template v-if="toolDetail.mutable">
-              <label class="field-label">描述</label>
-              <input v-model="toolForm.description" class="note-input" />
-              <label class="field-label">Webhook URL</label>
-              <input v-model="toolForm.webhook_url" class="note-input" />
-              <label class="field-label">Method</label>
-              <input v-model="toolForm.webhook_method" class="note-input" />
-              <label class="field-label">Timeout (sec)</label>
-              <input v-model.number="toolForm.timeout_sec" type="number" class="note-input" />
-              <label class="field-label">Parameters (JSON)</label>
-              <textarea v-model="toolForm.parametersJson" class="editor" rows="6" spellcheck="false" />
-              <label class="field-label">Headers (JSON)</label>
-              <textarea v-model="toolForm.headersJson" class="editor" rows="3" spellcheck="false" />
-              <div class="publish-row">
-                <el-button type="primary" :loading="saving" @click="saveTool">保存</el-button>
-                <el-button type="danger" plain :loading="deleting" @click="removeTool">删除</el-button>
-              </div>
-            </template>
-            <template v-else>
-              <p class="desc">内置 / 元工具只读；可通过开关启用或禁用。</p>
-              <pre class="code-block">{{ JSON.stringify(toolDetail.parameters || {}, null, 2) }}</pre>
-            </template>
-          </section>
-          <section v-else class="detail-panel empty-detail">
-            <div class="empty">选择左侧工具查看详情</div>
-          </section>
-        </div>
-
-        <!-- Skills -->
-        <div v-show="tab === 'skills'" class="pane layout">
-          <aside class="list-panel">
-            <div v-if="loading && !skills.length" class="empty">加载中…</div>
-            <div v-else-if="!skills.length" class="empty">暂无 Skills</div>
-            <ul v-else class="list">
-              <li
-                v-for="item in skills"
-                :key="item.name"
-                class="row"
-                :class="{ 'is-active': selectedSkill === item.name }"
-                @click="selectSkill(item.name)"
-              >
-                <div class="row-top">
-                  <strong>{{ item.name }}</strong>
-                  <span :class="item.enabled ? 'on' : 'off'">{{ item.enabled ? '启用' : '禁用' }}</span>
-                </div>
-                <p>{{ item.description || '—' }}</p>
-              </li>
-            </ul>
-          </aside>
-          <section v-if="skillDetail" class="detail-panel">
-            <div class="detail-head">
-              <div>
-                <h2>{{ skillDetail.name }}</h2>
-              </div>
-              <el-switch
-                :model-value="skillDetail.enabled"
-                :loading="toggling"
-                @change="(v: boolean) => toggleSkill(skillDetail!.name, v)"
-              />
-            </div>
-            <label class="field-label">描述</label>
-            <input v-model="skillForm.description" class="note-input" />
-            <label class="field-label">绑定 tools（逗号分隔）</label>
-            <input v-model="skillForm.toolsText" class="note-input" />
-            <label class="field-label">绑定 mcp（逗号分隔）</label>
-            <input v-model="skillForm.mcpText" class="note-input" />
-            <label class="field-label">正文</label>
-            <textarea v-model="skillForm.body" class="editor" rows="12" spellcheck="false" />
-            <div class="publish-row">
-              <el-button type="primary" :loading="saving" @click="saveSkill">保存</el-button>
-              <el-button type="danger" plain :loading="deleting" @click="removeSkill">删除</el-button>
-            </div>
-          </section>
-          <section v-else class="detail-panel empty-detail">
-            <div class="empty">选择左侧 Skill 编辑</div>
-          </section>
-        </div>
-
-        <!-- MCP -->
-        <div v-show="tab === 'mcp'" class="pane layout">
-          <aside class="list-panel">
-            <div v-if="loading && !mcp.length" class="empty">加载中…</div>
-            <div v-else-if="!mcp.length" class="empty">未配置 MCP Server</div>
-            <ul v-else class="list">
-              <li
-                v-for="item in mcp"
-                :key="item.name"
-                class="row"
-                :class="{ 'is-active': selectedMcp === item.name }"
-                @click="selectMcp(item.name)"
-              >
-                <div class="row-top">
-                  <strong>{{ item.name }}</strong>
-                  <span :class="item.enabled ? 'on' : 'off'">{{ item.enabled ? '启用' : '禁用' }}</span>
-                </div>
-                <p>{{ item.command }}</p>
-                <p v-if="item.last_error" class="err">{{ item.last_error }}</p>
-              </li>
-            </ul>
-          </aside>
-          <section v-if="mcpDetail" class="detail-panel">
-            <div class="detail-head">
-              <div>
-                <h2>{{ mcpDetail.name }}</h2>
-              </div>
-              <el-switch
-                :model-value="mcpDetail.enabled"
-                :loading="toggling"
-                @change="(v: boolean) => toggleMcp(mcpDetail!.name, v)"
-              />
-            </div>
-            <label class="field-label">Command</label>
-            <input v-model="mcpForm.command" class="note-input" />
-            <label class="field-label">Args (JSON 数组)</label>
-            <textarea v-model="mcpForm.argsJson" class="editor" rows="3" spellcheck="false" />
-            <label class="field-label">Env (JSON 对象)</label>
-            <textarea v-model="mcpForm.envJson" class="editor" rows="3" spellcheck="false" />
-            <p v-if="mcpDetail.last_error" class="err">{{ mcpDetail.last_error }}</p>
-            <div v-if="mcpDetail.tools?.length" class="binds">
-              已发现：{{ mcpDetail.tools.map((t) => t.name).join(' · ') }}
-            </div>
-            <div class="publish-row">
-              <el-button type="primary" :loading="saving" @click="saveMcp">保存</el-button>
-              <el-button :loading="reconnecting" @click="doReconnect">重连</el-button>
-              <el-button type="danger" plain :loading="deleting" @click="removeMcp">删除</el-button>
-            </div>
-          </section>
-          <section v-else class="detail-panel empty-detail">
-            <div class="empty">选择左侧 MCP Server</div>
-          </section>
-        </div>
-      </div>
+      <el-input
+        v-model="activeQuery"
+        class="seg-search"
+        placeholder="搜索…"
+        clearable
+        :prefix-icon="undefined"
+      />
     </div>
 
-    <!-- Create dialogs -->
+    <!-- Tools -->
+    <div v-show="tab === 'tools'" class="page-body">
+      <el-table v-loading="loading" :data="pagedTools" empty-text="暂无工具" @row-click="(row: AdminTool) => selectTool(row.name)">
+        <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="mono-name">{{ row.name }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="description" label="描述" min-width="220" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.description || '—' }}</template>
+        </el-table-column>
+        <el-table-column prop="source" label="来源" width="120" />
+        <el-table-column prop="tier" label="层级" width="90" />
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <span :class="row.enabled ? 'on' : 'off'">{{ row.enabled ? '启用' : '禁用' }}</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
+    <!-- Skills -->
+    <div v-show="tab === 'skills'" class="page-body">
+      <el-table v-loading="loading" :data="pagedSkills" empty-text="暂无 Skills" @row-click="(row: AdminSkill) => selectSkill(row.name)">
+        <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="mono-name">{{ row.name }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="description" label="描述" min-width="260" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.description || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <span :class="row.enabled ? 'on' : 'off'">{{ row.enabled ? '启用' : '禁用' }}</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
+    <!-- MCP -->
+    <div v-show="tab === 'mcp'" class="page-body">
+      <el-table v-loading="loading" :data="pagedMcp" empty-text="未配置 MCP Server" @row-click="(row: AdminMcpServer) => selectMcp(row.name)">
+        <el-table-column prop="name" label="名称" min-width="140" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="mono-name">{{ row.name }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="command" label="命令" min-width="200" show-overflow-tooltip />
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <span :class="row.enabled ? 'on' : 'off'">{{ row.enabled ? '启用' : '禁用' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="错误" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span v-if="row.last_error" class="err">{{ row.last_error }}</span>
+            <span v-else class="dim">—</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
+
+    <footer class="page-foot">
+      <el-pagination
+        v-model:current-page="activePage"
+        :page-size="PAGE_SIZE"
+        :total="activeTotal"
+        layout="total, prev, pager, next"
+        background
+      />
+    </footer>
+
+    <!-- Tool 编辑抽屉 -->
+    <el-drawer v-model="toolOpen" size="560px" :title="toolDetail ? toolDetail.name : '工具'">
+      <template v-if="toolDetail">
+        <div class="detail-head">
+          <code class="key">{{ toolDetail.source }} · {{ toolDetail.tier }}</code>
+          <el-switch
+            :model-value="toolDetail.enabled"
+            :loading="toggling"
+            @change="(v: boolean) => toggleTool(toolDetail!.name, v)"
+          />
+        </div>
+        <template v-if="toolDetail.mutable">
+          <label class="field-label">描述</label>
+          <el-input v-model="toolForm.description" />
+          <label class="field-label">Webhook URL</label>
+          <el-input v-model="toolForm.webhook_url" />
+          <label class="field-label">Method</label>
+          <el-input v-model="toolForm.webhook_method" />
+          <label class="field-label">Timeout (sec)</label>
+          <el-input-number v-model="toolForm.timeout_sec" :min="1" :max="600" class="num-input" />
+          <label class="field-label">Parameters (JSON)</label>
+          <el-input v-model="toolForm.parametersJson" type="textarea" :rows="6" spellcheck="false" class="mono" />
+          <label class="field-label">Headers (JSON)</label>
+          <el-input v-model="toolForm.headersJson" type="textarea" :rows="3" spellcheck="false" class="mono" />
+          <div class="publish-row">
+            <el-button type="primary" :loading="saving" @click="saveTool">保存</el-button>
+            <el-button type="danger" plain :loading="deleting" @click="removeTool">删除</el-button>
+          </div>
+        </template>
+        <template v-else>
+          <p class="d-desc">内置 / 元工具只读；可通过开关启用或禁用。</p>
+          <pre class="code-block">{{ JSON.stringify(toolDetail.parameters || {}, null, 2) }}</pre>
+        </template>
+      </template>
+    </el-drawer>
+
+    <!-- Skill 编辑抽屉 -->
+    <el-drawer v-model="skillOpen" size="560px" :title="skillDetail ? skillDetail.name : 'Skill'">
+      <template v-if="skillDetail">
+        <div class="detail-head">
+          <span />
+          <el-switch
+            :model-value="skillDetail.enabled"
+            :loading="toggling"
+            @change="(v: boolean) => toggleSkill(skillDetail!.name, v)"
+          />
+        </div>
+        <label class="field-label">描述</label>
+        <el-input v-model="skillForm.description" />
+        <label class="field-label">绑定 tools（逗号分隔）</label>
+        <el-input v-model="skillForm.toolsText" />
+        <label class="field-label">绑定 mcp（逗号分隔）</label>
+        <el-input v-model="skillForm.mcpText" />
+        <label class="field-label">正文</label>
+        <el-input v-model="skillForm.body" type="textarea" :rows="12" spellcheck="false" class="mono" />
+        <div class="publish-row">
+          <el-button type="primary" :loading="saving" @click="saveSkill">保存</el-button>
+          <el-button type="danger" plain :loading="deleting" @click="removeSkill">删除</el-button>
+        </div>
+      </template>
+    </el-drawer>
+
+    <!-- MCP 编辑抽屉 -->
+    <el-drawer v-model="mcpOpen" size="560px" :title="mcpDetail ? mcpDetail.name : 'MCP Server'">
+      <template v-if="mcpDetail">
+        <div class="detail-head">
+          <span />
+          <el-switch
+            :model-value="mcpDetail.enabled"
+            :loading="toggling"
+            @change="(v: boolean) => toggleMcp(mcpDetail!.name, v)"
+          />
+        </div>
+        <label class="field-label">Command</label>
+        <el-input v-model="mcpForm.command" />
+        <label class="field-label">Args (JSON 数组)</label>
+        <el-input v-model="mcpForm.argsJson" type="textarea" :rows="3" spellcheck="false" class="mono" />
+        <label class="field-label">Env (JSON 对象)</label>
+        <el-input v-model="mcpForm.envJson" type="textarea" :rows="3" spellcheck="false" class="mono" />
+        <p v-if="mcpDetail.last_error" class="err">{{ mcpDetail.last_error }}</p>
+        <div v-if="mcpDetail.tools?.length" class="binds">
+          已发现：{{ mcpDetail.tools.map((t) => t.name).join(' · ') }}
+        </div>
+        <div class="publish-row">
+          <el-button type="primary" :loading="saving" @click="saveMcp">保存</el-button>
+          <el-button :loading="reconnecting" @click="doReconnect">重连</el-button>
+          <el-button type="danger" plain :loading="deleting" @click="removeMcp">删除</el-button>
+        </div>
+      </template>
+    </el-drawer>
+
+    <!-- 创建对话框 -->
     <el-dialog v-model="createToolOpen" title="新建 Webhook 工具" width="520px">
       <label class="field-label">名称</label>
-      <input v-model="newTool.name" class="note-input" />
+      <el-input v-model="newTool.name" />
       <label class="field-label">描述</label>
-      <input v-model="newTool.description" class="note-input" />
+      <el-input v-model="newTool.description" />
       <label class="field-label">Webhook URL</label>
-      <input v-model="newTool.webhook_url" class="note-input" />
+      <el-input v-model="newTool.webhook_url" />
       <label class="field-label">Parameters JSON</label>
-      <textarea v-model="newTool.parametersJson" class="editor" rows="4" spellcheck="false" />
+      <el-input v-model="newTool.parametersJson" type="textarea" :rows="4" spellcheck="false" class="mono" />
       <template #footer>
         <el-button @click="createToolOpen = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="createTool">创建</el-button>
@@ -219,11 +219,11 @@
 
     <el-dialog v-model="createSkillOpen" title="新建 Skill" width="520px">
       <label class="field-label">名称</label>
-      <input v-model="newSkill.name" class="note-input" />
+      <el-input v-model="newSkill.name" />
       <label class="field-label">描述</label>
-      <input v-model="newSkill.description" class="note-input" />
+      <el-input v-model="newSkill.description" />
       <label class="field-label">正文</label>
-      <textarea v-model="newSkill.body" class="editor" rows="8" spellcheck="false" />
+      <el-input v-model="newSkill.body" type="textarea" :rows="8" spellcheck="false" class="mono" />
       <template #footer>
         <el-button @click="createSkillOpen = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="createSkillItem">创建</el-button>
@@ -232,11 +232,11 @@
 
     <el-dialog v-model="createMcpOpen" title="新建 MCP Server" width="520px">
       <label class="field-label">名称</label>
-      <input v-model="newMcp.name" class="note-input" />
+      <el-input v-model="newMcp.name" />
       <label class="field-label">Command</label>
-      <input v-model="newMcp.command" class="note-input" />
+      <el-input v-model="newMcp.command" />
       <label class="field-label">Args (JSON)</label>
-      <textarea v-model="newMcp.argsJson" class="editor" rows="3" spellcheck="false" />
+      <el-input v-model="newMcp.argsJson" type="textarea" :rows="3" spellcheck="false" class="mono" />
       <template #footer>
         <el-button @click="createMcpOpen = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="createMcpItem">创建</el-button>
@@ -247,7 +247,7 @@
 
 <script setup lang="ts">
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import {
   createMcpServer,
   deleteMcpServer,
@@ -275,6 +275,8 @@ import {
   type AdminTool,
 } from '../api/tools'
 
+const PAGE_SIZE = 10
+
 const tabs = [
   { id: 'tools', label: 'Tools' },
   { id: 'skills', label: 'Skills' },
@@ -291,6 +293,68 @@ const reconnecting = ref(false)
 const tools = ref<AdminTool[]>([])
 const skills = ref<AdminSkill[]>([])
 const mcp = ref<AdminMcpServer[]>([])
+
+const toolQuery = ref('')
+const skillQuery = ref('')
+const mcpQuery = ref('')
+const toolPage = ref(1)
+const skillPage = ref(1)
+const mcpPage = ref(1)
+
+const toolOpen = ref(false)
+const skillOpen = ref(false)
+const mcpOpen = ref(false)
+
+const activeQuery = computed({
+  get: () => (tab.value === 'tools' ? toolQuery.value : tab.value === 'skills' ? skillQuery.value : mcpQuery.value),
+  set: (v: string) => {
+    if (tab.value === 'tools') toolQuery.value = v
+    else if (tab.value === 'skills') skillQuery.value = v
+    else mcpQuery.value = v
+  },
+})
+
+const activePage = computed({
+  get: () => (tab.value === 'tools' ? toolPage.value : tab.value === 'skills' ? skillPage.value : mcpPage.value),
+  set: (v: number) => {
+    if (tab.value === 'tools') toolPage.value = v
+    else if (tab.value === 'skills') skillPage.value = v
+    else mcpPage.value = v
+  },
+})
+
+function match(query: string, ...fields: Array<string | undefined | null>) {
+  const q = query.trim().toLowerCase()
+  if (!q) return true
+  return fields.some((f) => (f || '').toLowerCase().includes(q))
+}
+
+const filteredTools = computed(() =>
+  tools.value.filter((t) => match(toolQuery.value, t.name, t.description)),
+)
+const filteredSkills = computed(() =>
+  skills.value.filter((s) => match(skillQuery.value, s.name, s.description)),
+)
+const filteredMcp = computed(() =>
+  mcp.value.filter((m) => match(mcpQuery.value, m.name, m.command)),
+)
+
+function paginate<T>(items: T[], page: number): T[] {
+  const start = (page - 1) * PAGE_SIZE
+  return items.slice(start, start + PAGE_SIZE)
+}
+
+const pagedTools = computed(() => paginate(filteredTools.value, toolPage.value))
+const pagedSkills = computed(() => paginate(filteredSkills.value, skillPage.value))
+const pagedMcp = computed(() => paginate(filteredMcp.value, mcpPage.value))
+
+const activeTotal = computed(() =>
+  tab.value === 'tools'
+    ? filteredTools.value.length
+    : tab.value === 'skills'
+      ? filteredSkills.value.length
+      : filteredMcp.value.length,
+)
 
 const selectedTool = ref('')
 const selectedSkill = ref('')
@@ -357,9 +421,9 @@ async function reload() {
     if (t.status === 'fulfilled') tools.value = t.value.items || []
     if (s.status === 'fulfilled') skills.value = s.value.items || []
     if (m.status === 'fulfilled') mcp.value = m.value.items || []
-    if (selectedTool.value) await selectTool(selectedTool.value)
-    if (selectedSkill.value) await selectSkill(selectedSkill.value)
-    if (selectedMcp.value) selectMcp(selectedMcp.value)
+    if (selectedTool.value) await refreshToolDetail(selectedTool.value)
+    if (selectedSkill.value) await refreshSkillDetail(selectedSkill.value)
+    if (selectedMcp.value) refreshMcpDetail(selectedMcp.value)
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '加载失败')
   } finally {
@@ -367,8 +431,7 @@ async function reload() {
   }
 }
 
-async function selectTool(name: string) {
-  selectedTool.value = name
+async function refreshToolDetail(name: string) {
   const item = tools.value.find((x) => x.name === name) || null
   toolDetail.value = item
   if (!item) return
@@ -380,8 +443,13 @@ async function selectTool(name: string) {
   toolForm.headersJson = JSON.stringify(item.webhook_headers || {}, null, 2)
 }
 
-async function selectSkill(name: string) {
-  selectedSkill.value = name
+async function selectTool(name: string) {
+  selectedTool.value = name
+  await refreshToolDetail(name)
+  toolOpen.value = true
+}
+
+async function refreshSkillDetail(name: string) {
   try {
     const item = await getAdminSkill(name)
     skillDetail.value = item
@@ -394,14 +462,25 @@ async function selectSkill(name: string) {
   }
 }
 
-function selectMcp(name: string) {
-  selectedMcp.value = name
+async function selectSkill(name: string) {
+  selectedSkill.value = name
+  await refreshSkillDetail(name)
+  skillOpen.value = true
+}
+
+function refreshMcpDetail(name: string) {
   const item = mcp.value.find((x) => x.name === name) || null
   mcpDetail.value = item
   if (!item) return
   mcpForm.command = item.command || ''
   mcpForm.argsJson = JSON.stringify(item.args || [], null, 2)
   mcpForm.envJson = JSON.stringify(item.env || {}, null, 2)
+}
+
+function selectMcp(name: string) {
+  selectedMcp.value = name
+  refreshMcpDetail(name)
+  mcpOpen.value = true
 }
 
 async function toggleTool(name: string, enabled: boolean) {
@@ -480,6 +559,7 @@ async function removeTool() {
     await deleteWebhookTool(toolDetail.value.name)
     selectedTool.value = ''
     toolDetail.value = null
+    toolOpen.value = false
     ElMessage.success('已删除')
     await reload()
   } catch (e) {
@@ -520,6 +600,7 @@ async function removeSkill() {
     await deleteSkill(skillDetail.value.name)
     selectedSkill.value = ''
     skillDetail.value = null
+    skillOpen.value = false
     ElMessage.success('已删除')
     await reload()
   } catch (e) {
@@ -534,13 +615,13 @@ async function saveMcp() {
   saving.value = true
   try {
     const args = parseJson<unknown[]>(mcpForm.argsJson, [])
-    const env = parseJson<Record<string, unknown>>(mcpForm.envJson, {})
+    const env = parseJson<Record<string, string>>(mcpForm.envJson, {})
     await updateMcpServer(mcpDetail.value.name, {
       command: mcpForm.command,
       args,
       env,
     })
-    ElMessage.success('已保存并重连')
+    ElMessage.success('已保存')
     await reload()
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '保存失败')
@@ -549,10 +630,24 @@ async function saveMcp() {
   }
 }
 
+async function doReconnect() {
+  if (!mcpDetail.value) return
+  reconnecting.value = true
+  try {
+    await reconnectMcp(mcpDetail.value.name)
+    ElMessage.success('已触发重连')
+    await reload()
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '重连失败')
+  } finally {
+    reconnecting.value = false
+  }
+}
+
 async function removeMcp() {
   if (!mcpDetail.value) return
   try {
-    await ElMessageBox.confirm(`删除 MCP「${mcpDetail.value.name}」？`, '确认', { type: 'warning' })
+    await ElMessageBox.confirm(`删除 MCP Server「${mcpDetail.value.name}」？`, '确认', { type: 'warning' })
   } catch {
     return
   }
@@ -561,27 +656,13 @@ async function removeMcp() {
     await deleteMcpServer(mcpDetail.value.name)
     selectedMcp.value = ''
     mcpDetail.value = null
+    mcpOpen.value = false
     ElMessage.success('已删除')
     await reload()
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '删除失败')
   } finally {
     deleting.value = false
-  }
-}
-
-async function doReconnect() {
-  if (!mcpDetail.value) return
-  reconnecting.value = true
-  try {
-    const res = await reconnectMcp(mcpDetail.value.name)
-    if (res.ok) ElMessage.success('重连成功')
-    else ElMessage.warning(res.error || '重连失败')
-    await reload()
-  } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : '重连失败')
-  } finally {
-    reconnecting.value = false
   }
 }
 
@@ -609,7 +690,7 @@ function openCreateMcp() {
 
 async function createTool() {
   if (!newTool.name.trim() || !newTool.webhook_url.trim()) {
-    ElMessage.warning('名称与 URL 必填')
+    ElMessage.warning('名称与 Webhook URL 必填')
     return
   }
   saving.value = true
@@ -686,12 +767,36 @@ onMounted(reload)
 </script>
 
 <style scoped>
-.head {
+.page {
   display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.page-head {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  align-items: flex-end;
   gap: 16px;
-  flex-wrap: wrap;
+  padding: 0 24px;
+  height: 56px;
+  border-bottom: 1px solid var(--border);
+}
+
+.head-info h1 {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 0;
+  line-height: 1.3;
+}
+
+.head-info p {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted-2);
+  line-height: 1.3;
 }
 
 .head-actions {
@@ -700,166 +805,96 @@ onMounted(reload)
   flex-wrap: wrap;
 }
 
-.tabs-wrap {
-  overflow: hidden;
+/* ---------------- Tabs + 搜索 ---------------- */
+.seg-wrap {
+  flex-shrink: 0;
   display: flex;
-  flex-direction: column;
-  min-height: 0;
-  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 24px;
+  border-bottom: 1px solid var(--border);
 }
 
 .seg {
   display: flex;
   gap: 4px;
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--line);
-  background: rgba(28, 25, 23, 0.015);
+  background: var(--bg-soft);
+  border-radius: var(--radius-sm);
+  padding: 3px;
 }
 
 .seg-btn {
   appearance: none;
-  -webkit-appearance: none;
   border: 0;
   margin: 0;
   background: transparent;
-  padding: 8px 14px;
-  border-radius: var(--radius);
+  padding: 6px 14px;
+  border-radius: 5px;
   color: var(--muted);
-  font-weight: 600;
+  font-weight: 500;
   font-family: inherit;
-  font-size: 0.9rem;
+  font-size: 13px;
   line-height: 1.2;
   cursor: pointer;
+  transition: all 0.12s;
 }
 
-.seg-btn:hover {
-  color: var(--ink);
-  background: rgba(28, 25, 23, 0.04);
-}
+.seg-btn:hover { color: var(--ink); }
 
 .seg-btn.is-active {
-  background: var(--accent-wash);
-  color: var(--accent);
+  background: var(--bg);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
-.body {
-  min-height: 420px;
-  padding: 0;
+.seg-search { width: 220px; }
+
+/* ---------------- 表格 ---------------- */
+.page-body {
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 24px;
 }
 
-.pane.layout {
-  display: grid;
-  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
-  min-height: 420px;
-  max-height: calc(100vh - 220px);
-}
-
-.list-panel,
-.detail-panel {
-  overflow: auto;
-  min-height: 420px;
-}
-
-.list-panel {
-  border-right: 1px solid var(--line);
-  padding: 8px;
-}
-
-.detail-panel {
-  padding: 20px 22px 28px;
-}
-
-.list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.row {
-  padding: 12px 14px;
-  border-radius: var(--radius);
-  cursor: pointer;
-  border: 1px solid transparent;
-}
-
-.row:hover {
-  background: var(--accent-wash);
-}
-
-.row.is-active {
-  background: var(--accent-wash);
-  border-color: rgba(26, 77, 62, 0.28);
-}
-
-.row-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.row-top strong {
+.mono-name {
   font-family: var(--font-mono);
-  font-size: 0.88rem;
+  font-size: 13px;
   font-weight: 500;
 }
 
-.row p,
-.desc {
-  margin: 6px 0 0;
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1.45;
-}
+:deep(.el-table__row) { cursor: pointer; }
 
-.meta {
-  margin-top: 8px;
+.on { color: var(--ok); font-size: 12.5px; }
+.off { color: var(--muted-2); font-size: 12.5px; }
+.dim { color: var(--muted-2); }
+.err { color: var(--danger); font-size: 12.5px; }
+
+/* ---------------- 分页脚 ---------------- */
+.page-foot {
+  flex-shrink: 0;
   display: flex;
-  gap: 10px;
-  font-size: 12px;
-  color: var(--muted);
-  font-family: var(--font-mono);
+  align-items: center;
+  justify-content: flex-end;
+  height: 52px;
+  padding: 0 24px;
+  border-top: 1px solid var(--border);
 }
 
-.tier {
-  font-size: 0.68rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.on {
-  color: var(--accent);
-  font-size: 12px;
-}
-
-.off {
-  color: var(--danger);
-  font-size: 12px;
-}
-
+/* ---------------- 抽屉表单 ---------------- */
 .detail-head {
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
+  align-items: center;
   gap: 12px;
-}
-
-.detail-head h2 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: 1.35rem;
-  font-weight: 600;
+  margin-bottom: 4px;
 }
 
 .key {
-  display: inline-block;
-  margin-top: 4px;
   font-family: var(--font-mono);
   font-size: 12px;
-  color: var(--ink-soft);
+  color: var(--muted);
 }
 
 .field-label {
@@ -867,31 +902,15 @@ onMounted(reload)
   margin: 16px 0 8px;
   font-size: 13px;
   font-weight: 600;
-  color: var(--ink-soft);
+  color: var(--ink-2);
 }
 
-.note-input {
-  width: 100%;
-  padding: 8px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-  box-sizing: border-box;
-}
+.num-input { width: 180px; }
 
-.editor {
-  width: 100%;
-  resize: vertical;
-  min-height: 80px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--ink);
+:deep(.mono .el-textarea__inner) {
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1.55;
-  box-sizing: border-box;
 }
 
 .publish-row {
@@ -901,43 +920,38 @@ onMounted(reload)
   flex-wrap: wrap;
 }
 
-.empty,
-.empty-detail .empty {
-  padding: 64px 24px;
-  text-align: center;
+.d-desc {
+  margin: 12px 0 0;
   color: var(--muted);
+  font-size: 13px;
 }
 
-.err {
-  color: var(--danger);
-  margin-top: 8px;
-  font-size: 13px;
+.code-block {
+  margin: 12px 0 0;
+  padding: 14px;
+  background: var(--code-bg);
+  color: var(--code-ink);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  overflow: auto;
+  white-space: pre-wrap;
 }
 
 .binds {
   margin-top: 12px;
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: 12px;
   color: var(--muted);
 }
 
-.caps {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  height: 100%;
-}
-
-@media (max-width: 860px) {
-  .pane.layout {
-    grid-template-columns: 1fr;
-    max-height: none;
-  }
-
-  .list-panel {
-    border-right: none;
-    border-bottom: 1px solid var(--line);
-    max-height: 280px;
-  }
+@media (max-width: 640px) {
+  .page-head,
+  .seg-wrap { padding-left: 14px; padding-right: 14px; }
+  .seg-wrap { flex-wrap: wrap; }
+  .seg-search { width: 100%; }
+  .page-body { padding: 12px 14px; }
+  .page-foot { padding: 0 14px; }
 }
 </style>

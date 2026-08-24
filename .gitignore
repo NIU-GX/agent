@@ -11,7 +11,9 @@ htmlcov/
 dist/
 build/
 .env
+.env.local
 deploy/langfuse/.env
+deploy/litellm/.env
 *.log
 .DS_Store
 node_modules/
@@ -21,3 +23,5 @@ frontend/dist/
 *.sqlite3
 data/
 tmp/
+.claude/settings.local.json
+/package-lock.json
