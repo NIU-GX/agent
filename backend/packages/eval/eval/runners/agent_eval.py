@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -31,6 +35,16 @@ async def run_agent_trajectory_eval(
     rows = [
         json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
     ]
+    return await run_agent_trajectory_eval_rows(rows, run_fn)
+
+
+async def run_agent_trajectory_eval_rows(
+    rows: list[dict[str, Any]],
+    run_fn: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]],
+    *,
+    max_concurrency: int = 4,
+) -> TrajectoryEvalResult:
+    """按行评测（供 DB 数据集实体复用）；行级并发，live agent 运行不串行放大。"""
     success = 0
     steps_sum = 0
     tool_ok = 0.0
@@ -38,8 +52,21 @@ async def run_agent_trajectory_eval(
     skill_scored = 0
     details: list[dict[str, Any]] = []
 
-    for row in rows:
-        out = await run_fn(row)
+    semaphore = asyncio.Semaphore(max(1, int(max_concurrency)))
+    progressed = 0
+
+    async def eval_row(row: dict[str, Any]):
+        nonlocal progressed
+        async with semaphore:
+            out = await run_fn(row)
+        progressed += 1
+        if progressed % 3 == 0 or progressed == len(rows):
+            logger.info("trajectory eval progress: %d/%d", progressed, len(rows))
+        return row, out
+
+    outcomes = await asyncio.gather(*(eval_row(row) for row in rows))
+
+    for row, out in outcomes:
         answer = out.get("answer") or ""
         tools_used = out.get("tools_used") or []
         skills_used = out.get("skills_used") or []

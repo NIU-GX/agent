@@ -17,8 +17,15 @@ DS_DIR = ROOT / "backend/packages/eval/eval/datasets"
 
 
 class _Hit:
-    def __init__(self, doc_id: str) -> None:
+    def __init__(
+        self,
+        doc_id: str,
+        chunk_id: str | None = None,
+        heading_path: str | None = None,
+    ) -> None:
         self.doc_id = doc_id
+        self.chunk_id = chunk_id
+        self.metadata = {"heading_path": heading_path} if heading_path else {}
 
 
 class _RetrieveResult:
@@ -182,16 +189,27 @@ async def test_shipped_datasets_mock_pass():
     """与 CI / make eval 同源：对仓库内数据集跑确定性 fixture。"""
 
     async def retrieve_factory(dataset: Path):
-        by_q = {
-            json.loads(line)["question"]: json.loads(line)
-            for line in dataset.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        }
+        # 与 scripts/run_eval.py 的 mock 工厂同语义：变体问法可解析 + chunk 锚点回显
+        by_q: dict[str, dict] = {}
+        for line in dataset.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            for q in [str(row["question"]), *(str(v) for v in (row.get("query_variants") or []))]:
+                if q.strip():
+                    by_q[q] = row
 
         async def retrieve(q: str):
             row = by_q.get(q) or {}
-            ids = list(row.get("golden_doc_ids") or [])
-            return _RetrieveResult(hits=[_Hit(i) for i in ids], context_text=" ".join(ids))
+            ids = [str(d) for d in (row.get("golden_doc_ids") or [])]
+            chunks = [str(c) for c in (row.get("golden_chunks") or [])]
+            hits = [
+                _Hit(doc_id, heading_path=(chunks[i] if i < len(chunks) else None))
+                for i, doc_id in enumerate(ids)
+            ]
+            for j in range(len(ids), len(chunks)):
+                hits.append(_Hit(ids[-1] if ids else f"anchor::{j}", chunk_id=chunks[j]))
+            return _RetrieveResult(hits=hits, context_text=" ".join(ids))
 
         return retrieve
 

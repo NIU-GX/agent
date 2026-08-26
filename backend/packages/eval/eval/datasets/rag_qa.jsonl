@@ -1,3 +1,21 @@
-{"question": "什么是 ReAct Agent？", "golden_doc_ids": ["doc_react"]}
-{"question": "RabbitMQ 在 RAG 流水线中的作用是什么？", "golden_doc_ids": ["doc_mq"]}
-{"question": "Milvus hybrid search 为什么常用 RRF？", "golden_doc_ids": ["doc_rrf"]}
+{"question": "什么是 ReAct Agent？", "golden_doc_ids": ["doc_react"], "golden_chunks": ["ReAct Agent"], "query_variants": ["ReAct 是什么？请解释 ReAct 范式"]}
+{"question": "RabbitMQ 在 RAG 流水线中的作用是什么？", "golden_doc_ids": ["doc_mq"], "golden_chunks": ["RabbitMQ 与 RAG 流水线"], "query_variants": ["文档入库为什么要用消息队列？"]}
+{"question": "Milvus hybrid search 为什么常用 RRF？", "golden_doc_ids": ["doc_rrf"], "golden_chunks": ["Hybrid Search 与 RRF"], "query_variants": ["混合检索里 RRF 的作用是什么？"]}
+{"question": "Plan-and-Execute 相比 ReAct 有什么优势？适合什么样的任务？", "golden_doc_ids": ["doc_strategies"], "golden_chunks": ["Agent 推理策略选型 > Plan-and-Execute 规划执行"], "query_variants": ["为什么长任务推荐用 plan_execute 策略而不是 ReAct？"]}
+{"question": "什么场景下应该使用 Multi-Agent 架构？", "golden_doc_ids": ["doc_strategies"], "golden_chunks": ["Agent 推理策略选型 > Multi-Agent 多智能体"], "query_variants": ["多智能体架构的适用场景和代价是什么？"]}
+{"question": "auto 策略是如何为不同问题选择推理方式的？", "golden_doc_ids": ["doc_strategies"], "golden_chunks": ["Agent 推理策略选型 > Auto 自动路由"], "query_variants": ["自动路由策略的原理是什么？"]}
+{"question": "如何防止单个租户的流量影响其他租户使用模型服务？", "golden_doc_ids": ["doc_gateway"], "golden_chunks": ["LLM 网关与模型路由 > 限流与熔断"], "query_variants": ["LLM 网关的限流和熔断是怎么工作的？"]}
+{"question": "主模型服务不可用时平台如何保证对话不中断？", "golden_doc_ids": ["doc_gateway"], "golden_chunks": ["LLM 网关与模型路由 > 故障转移 fallback"], "query_variants": ["LLM fallback 机制是怎么工作的？"]}
+{"question": "平台怎么统计每个租户消耗了多少 LLM 成本？", "golden_doc_ids": ["doc_gateway"], "golden_chunks": ["LLM 网关与模型路由 > 计费与配额"], "query_variants": ["token 成本是怎么核算到租户的？"]}
+{"question": "如何在 Langfuse 中还原一次对话的完整执行轨迹？", "golden_doc_ids": ["doc_observability"], "golden_chunks": ["全链路可观测性 > Trace 与 Span 模型"], "query_variants": ["trace 和 span 是怎么组织起来的？"]}
+{"question": "检索质量变差时，可以从哪些观测信号发现？", "golden_doc_ids": ["doc_observability"], "golden_chunks": ["全链路可观测性 > 检索链路埋点"], "query_variants": ["线上检索劣化有哪些监控信号？"]}
+{"question": "MRR 是怎么衡量检索质量的？和 Hit@k 有什么区别？", "golden_doc_ids": ["doc_eval_methods"], "golden_chunks": ["Agent 评测方法体系 > 检索质量指标"]}
+{"question": "什么是忠实度（faithfulness）？为什么 RAG 场景必须关注它？", "golden_doc_ids": ["doc_eval_methods"], "golden_chunks": ["Agent 评测方法体系 > 生成质量指标"], "query_variants": ["RAG 答案的 faithfulness 低说明什么问题？"]}
+{"question": "用户点踩之后，badcase 是怎么进入离线评测数据集的？", "golden_doc_ids": ["doc_eval_methods"], "golden_chunks": ["Agent 评测方法体系 > badcase 回流闭环"], "query_variants": ["负反馈案例的回流流程是怎样的？"]}
+{"question": "轨迹评测除了成功率还看哪些维度？", "golden_doc_ids": ["doc_eval_methods"], "golden_chunks": ["Agent 评测方法体系 > 轨迹评测"]}
+{"question": "高危工具是如何防止被模型随意调用的？", "golden_doc_ids": ["doc_tool_gating"], "golden_chunks": ["工具门禁与安全管控 > 分层目录 L0/L1", "工具门禁与安全管控 > 默认最小权限"], "query_variants": ["平台的工具解锁机制是怎样的？"]}
+{"question": "为什么工具调用前要做 JSON Schema 校验？", "golden_doc_ids": ["doc_tool_gating"], "golden_chunks": ["工具门禁与安全管控 > 参数 Schema 校验"]}
+{"question": "平台如何防止同一个写操作被重复执行两次？", "golden_doc_ids": ["doc_tool_gating"], "golden_chunks": ["工具门禁与安全管控 > 幂等与审计"], "query_variants": ["工具调用的幂等是怎么保证的？"]}
+{"question": "生产环境应该怎么部署？如何实现横向扩容？", "golden_doc_ids": ["doc_deployment"], "golden_chunks": ["部署形态与运维 > Helm 生产部署"], "query_variants": ["rag-worker 的弹性伸缩是根据什么触发的？"]}
+{"question": "发布新版本时如何保证不停机？", "golden_doc_ids": ["doc_deployment"], "golden_chunks": ["部署形态与运维 > 健康检查"]}
+{"question": "Redis 在平台里承担什么职责？为什么不把它当任务队列？", "golden_doc_ids": ["doc_mq"], "golden_chunks": ["RabbitMQ 与 RAG 流水线"]}

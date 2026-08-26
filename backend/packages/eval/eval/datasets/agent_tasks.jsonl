@@ -1,3 +1,12 @@
 {"question": "根据知识库解释 CoT 与 ReAct 的区别", "strategy": "react", "expected_tools": ["retrieve"], "expected_skills": ["kb-qa"], "success_contains": "ReAct"}
 {"question": "请制定计划并对比 Plan-and-Execute 与 ReAct", "strategy": "plan_execute", "expected_tools": ["retrieve"], "expected_skills": [], "success_contains": "Plan"}
 {"question": "为什么企业 Agent 需要 max_iterations？", "strategy": "cot", "expected_tools": [], "expected_skills": [], "success_contains": "iterations"}
+{"question": "请计算 128*765 再加 44，给出精确结果", "strategy": "react", "expected_tools": ["calculator"], "expected_skills": [], "success_contains": "97964"}
+{"question": "帮我查一下最近 AI 领域有什么公开新闻", "strategy": "react", "expected_tools": ["web_search"], "expected_skills": ["web-research"], "success_contains": ""}
+{"question": "公司内部差旅报销政策是怎样的？", "strategy": "auto", "expected_tools": ["retrieve"], "expected_skills": ["kb-qa"], "success_contains": ""}
+{"question": "先从知识库查一下 RRF 的定义，再用一句话概括它的思想", "strategy": "react", "expected_tools": ["retrieve"], "expected_skills": ["kb-qa"], "success_contains": "RRF"}
+{"question": "你好，介绍一下你自己能帮我做什么", "strategy": "cot", "expected_tools": [], "expected_skills": [], "success_contains": ""}
+{"question": "同时调研两个问题：A 公司年报中的营收数据和 B 产品的定价策略，分别总结", "strategy": "multi_agent", "expected_tools": [], "expected_skills": [], "success_contains": ""}
+{"question": "什么是 DLQ？它在文档入库流水线中起什么作用？", "strategy": "auto", "expected_tools": ["retrieve"], "expected_skills": ["kb-qa"], "success_contains": "DLQ"}
+{"question": "对比 CoT、ReAct、Plan-and-Execute 三种策略的成本和适用场景，给出选型建议", "strategy": "plan_execute", "expected_tools": ["retrieve"], "expected_skills": [], "success_contains": ""}
+{"question": "解释一下什么是大模型幻觉（hallucination），以及 RAG 如何缓解它", "strategy": "cot", "expected_tools": [], "expected_skills": [], "success_contains": "RAG"}

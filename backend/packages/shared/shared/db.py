@@ -7,7 +7,17 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 from uuid import uuid4
 
-from sqlalchemy import Boolean, DateTime, Float, Integer, String, Text, UniqueConstraint, select
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Float,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    select,
+    text,
+)
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -111,8 +121,11 @@ class Database:
     async def create_tables(self) -> None:
         # 确保扩展模型已注册到同一 Base.metadata
         import shared.chat_store  # noqa: F401
+        import shared.dataset_store  # noqa: F401
         import shared.eval_case_store  # noqa: F401
+        import shared.eval_run_store  # noqa: F401
         import shared.mcp_store  # noqa: F401
+        import shared.online_eval  # noqa: F401
         import shared.prompt_store  # noqa: F401
         import shared.rag_store  # noqa: F401
         import shared.run_store  # noqa: F401
@@ -122,6 +135,15 @@ class Database:
 
         async with self.engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            # 开发库可能是在新增字段前由 create_all 建立的；create_all 不会更新既有表。
+            # 生产环境仍由 Alembic 管理，避免在生产启动时隐式改表。
+            if self.dsn.startswith("postgresql"):
+                await conn.execute(
+                    text(
+                        "ALTER TABLE eval_dataset_cases "
+                        "ADD COLUMN IF NOT EXISTS extra_json TEXT NOT NULL DEFAULT '{}'"
+                    )
+                )
         logger.info("postgres schema ready")
 
     async def ensure_schema(self) -> None:

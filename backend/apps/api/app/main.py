@@ -18,8 +18,17 @@ logger = get_logger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """启动时初始化连接；关闭时释放。"""
+    import asyncio
+
+    from shared.config import settings
+    from shared.online_eval import online_loop
+
     state = await get_app_state()
     app.state.container = state
+    # 在线抽样评测后台循环（默认关；手动触发不受此开关限制）
+    if settings.eval_online_enabled and state.online_eval is not None:
+        state.online_eval_task = asyncio.create_task(online_loop(state.online_eval))
+        logger.info("online eval loop started")
     logger.info("api started")
     yield
     await state.aclose()

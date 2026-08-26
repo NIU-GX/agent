@@ -11,12 +11,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import math
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 def _hit_field(hit: Any, name: str) -> Any:
@@ -76,7 +80,9 @@ async def run_retrieval_eval_rows(
     retrieve_fn: Callable[[str], Awaitable[Any]],
     *,
     k: int = 5,
+    max_concurrency: int = 4,
 ) -> RetrievalEvalResult:
+    """行级并发评测（live 检索含 LLM 改写/重排，串行会放大总时长数倍）。"""
 
     hits_total = 0
     variant_count = 0
@@ -105,9 +111,21 @@ async def run_retrieval_eval_rows(
         ]
         return {"docs": got_docs, "chunks": got_chunks, "headings": got_headings}
 
-    for row in rows:
-        golden_docs, golden_chunks = golden_sets(row)
-        variants = await _eval_variants(row, eval_variant)
+    semaphore = asyncio.Semaphore(max(1, int(max_concurrency)))
+    progressed = 0
+
+    async def eval_row(row: dict[str, Any]):
+        nonlocal progressed
+        async with semaphore:
+            variants = await _eval_variants(row, eval_variant)
+        progressed += 1
+        if progressed % 5 == 0 or progressed == len(rows):
+            logger.info("retrieval eval progress: %d/%d", progressed, len(rows))
+        return row, *golden_sets(row), variants
+
+    outcomes = await asyncio.gather(*(eval_row(row) for row in rows))
+
+    for row, golden_docs, golden_chunks, variants in outcomes:
         row_metrics: list[tuple[float, float, float, float]] = []
         per_variant: list[dict[str, Any]] = []
 
@@ -120,8 +138,10 @@ async def run_retrieval_eval_rows(
                 if doc_id in golden_docs:
                     rr = 1.0 / idx
                     break
-            # chunk 级：chunk_id 与 heading_path 任一命中均计入
-            retrieved_pool = set(outcome["chunks"]) | {h for h in outcome["headings"] if h}
+            # chunk 级：chunk_id 与 heading_path 任一命中均计入（过滤空占位）
+            retrieved_pool = {c for c in outcome["chunks"] if c} | {
+                h for h in outcome["headings"] if h
+            }
             if golden_chunks:
                 matched = len(golden_chunks & retrieved_pool)
                 precision = matched / max(len(retrieved_pool), 1)

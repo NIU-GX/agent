@@ -62,6 +62,10 @@ docker compose -f deploy/docker-compose.yml up -d --build
 |---|---|
 | ![Agent Platform 对话工作台](docs/screenshots/chat-home.png) | ![Agent Platform 能力管理](docs/screenshots/capabilities.png) |
 
+### 评测控制台
+
+![Agent Platform 评测控制台](docs/screenshots/eval.png)
+
 Langfuse 追踪入口：<http://localhost:3000>。对话完成后，消息过程区会提供对应的 Trace 链接。
 
 ### Langfuse Trace

@@ -113,6 +113,24 @@ class Settings(BaseSettings):
         description="是否对回答做在线 faithfulness 评估并归集低分案例（默认关，成本考虑）",
     )
 
+    # --- 在线评测（抽样 judge / 漂移告警）---
+    eval_online_enabled: bool = Field(
+        default=False, description="是否启用在线抽样评测后台循环（默认关）"
+    )
+    eval_online_interval_seconds: int = Field(
+        default=3600, ge=60, description="后台循环执行间隔（秒）"
+    )
+    eval_online_sample_size: int = Field(
+        default=10, ge=1, le=100, description="每个周期抽样的回答条数"
+    )
+    eval_online_window_hours: int = Field(default=24, ge=1, description="漂移检测滚动窗口（小时）")
+    eval_online_drift_threshold: float = Field(
+        default=0.1, gt=0.0, le=1.0, description="归一化指标的不利变化容差（超过即判漂移）"
+    )
+    eval_alert_webhook_url: str = Field(
+        default="", description="漂移告警 webhook 地址；为空则仅记录日志"
+    )
+
     # --- LLM：业务只连 LiteLLM Proxy（一把 Proxy sk）---
     # 厂商真 key 不在此配置，见 deploy/litellm/.env
     llm_base_url: str = "http://localhost:4000"

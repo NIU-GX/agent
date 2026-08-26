@@ -21,8 +21,15 @@ DS_DIR = ROOT / "backend/packages/eval/eval/datasets"
 
 
 class _Hit:
-    def __init__(self, doc_id: str) -> None:
+    def __init__(
+        self,
+        doc_id: str,
+        chunk_id: str | None = None,
+        heading_path: str | None = None,
+    ) -> None:
         self.doc_id = doc_id
+        self.chunk_id = chunk_id
+        self.metadata = {"heading_path": heading_path} if heading_path else {}
 
 
 class _RetrieveResult:
@@ -46,12 +53,25 @@ def _to_dict(result: Any) -> dict[str, Any]:
 
 
 async def _mock_retrieve_factory(dataset_path: Path):
-    by_q = {row["question"]: row for row in _load_jsonl(dataset_path)}
+    # 主问题与全部 query_variants 变体都指向同一行，保证变体评测可解析
+    by_q: dict[str, dict[str, Any]] = {}
+    for row in _load_jsonl(dataset_path):
+        for q in [str(row["question"]), *(str(v) for v in (row.get("query_variants") or []))]:
+            if q.strip():
+                by_q[q] = row
 
     async def retrieve(q: str) -> _RetrieveResult:
         row = by_q.get(q) or {}
-        ids = list(row.get("golden_doc_ids") or [])
-        hits = [_Hit(doc_id) for doc_id in ids]
+        ids = [str(d) for d in (row.get("golden_doc_ids") or [])]
+        chunks = [str(c) for c in (row.get("golden_chunks") or [])]
+        hits = [
+            # chunk 锚点按序摊到各文档命中上（heading_path 供 chunk 级指标匹配）
+            _Hit(doc_id, heading_path=(chunks[i] if i < len(chunks) else None))
+            for i, doc_id in enumerate(ids)
+        ]
+        # 锚点数超过文档数时补投递（复用末位 doc_id，不影响集合级指标）
+        for j in range(len(ids), len(chunks)):
+            hits.append(_Hit(ids[-1] if ids else f"anchor::{j}", chunk_id=chunks[j]))
         ctx = " ".join(ids) + f" context for {q}"
         return _RetrieveResult(hits=hits, context_text=ctx)
 

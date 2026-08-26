@@ -34,3 +34,29 @@ jobs:
         run: >
           python scripts/run_eval.py --mode mock --kind all
           --fail-under hit_at_k=1.0,success_rate=1.0,tool_accuracy=1.0,skill_accuracy=1.0,faithfulness=1.0,relevancy=1.0
+
+  # 发布前 live 门禁：仅当仓库/环境变量配置了目标环境时执行；未配置自动跳过。
+  # 基线对比模式：--baseline auto 取该 kind 当前基线 run，回归即失败。
+  eval-live-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: test
+    if: vars.EVAL_BASE_URL != ''
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run live gate with baseline compare
+        env:
+          EVAL_BASE_URL: ${{ vars.EVAL_BASE_URL }}
+          EVAL_API_KEY: ${{ secrets.EVAL_API_KEY }}
+        run: >
+          python scripts/run_eval_live_gate.py
+          --base-url "$EVAL_BASE_URL" --api-key "$EVAL_API_KEY"
+          --kind retrieval --baseline auto --tolerance 0.02
+          --fail-under hit_at_k=0.8

@@ -26,7 +26,10 @@ from rag.retrieve.reranker import HttpReranker
 from shared.config import settings
 from shared.db import Database, PostgresStatusStore, PostgresUsageRecorder
 from shared.chat_store import ChatSessionStore
+from shared.dataset_store import EvalDatasetStore
 from shared.eval_case_store import EvalCaseStore
+from shared.eval_run_store import EvalRunStore
+from shared.online_eval import OnlineJudgeService
 from shared.logging import get_logger
 from shared.rag_store import ProductionRagStore
 from shared.mcp_store import McpStore
@@ -96,12 +99,18 @@ class AppState:
     capability_sync: CapabilitySync
     rag_store: ProductionRagStore
     eval_cases: EvalCaseStore | None = None
+    eval_runs: EvalRunStore | None = None
+    eval_datasets: EvalDatasetStore | None = None
+    online_eval: OnlineJudgeService | None = None
+    online_eval_task: Any = None  # 后台循环 asyncio.Task（eval_online_enabled 门控）
     rabbit_conn: aio_pika.RobustConnection | None = None
     publisher: RagPublisher | None = None
     voice: Any = None
     voice_transcripts: VoiceTranscriptStore | None = None
 
     async def aclose(self) -> None:
+        if self.online_eval_task is not None:
+            self.online_eval_task.cancel()
         await self.llm.aclose()
         await self.tools.aclose()
         if self.rabbit_conn:
@@ -358,6 +367,9 @@ async def get_app_state() -> AppState:
         capability_sync=capability_sync,
         rag_store=rag_store,
         eval_cases=EvalCaseStore(db),
+        eval_runs=EvalRunStore(db),
+        eval_datasets=EvalDatasetStore(db),
+        online_eval=OnlineJudgeService(db, llm, EvalCaseStore(db)),
         rabbit_conn=rabbit_conn,
         publisher=publisher,
         voice=voice,
