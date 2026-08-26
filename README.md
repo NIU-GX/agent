@@ -54,6 +54,20 @@ docker compose -f deploy/docker-compose.yml up -d --build
 - LiteLLM Proxy: http://localhost:4000
 - RabbitMQ Management: http://localhost:15672 （guest/guest）
 
+## 界面截图
+
+以下截图来自本地 Compose 服务和前端开发服务，展示对话入口与 Tool / Skill / MCP 能力管理页。
+
+| 对话工作台 | 能力管理 |
+|---|---|
+| ![Agent Platform 对话工作台](docs/screenshots/chat-home.png) | ![Agent Platform 能力管理](docs/screenshots/capabilities.png) |
+
+Langfuse 追踪入口：<http://localhost:3000>。对话完成后，消息过程区会提供对应的 Trace 链接。
+
+### Langfuse Trace
+
+![Langfuse Trace 详情](docs/screenshots/langfuse-trace.png)
+
 ## Langfuse 全链路追踪（可选）
 
 独立 Compose 栈（不占用主栈 PG/Redis 端口）：

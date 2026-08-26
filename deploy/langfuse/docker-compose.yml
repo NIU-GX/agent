@@ -109,7 +109,7 @@ services:
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-miniosecret}
     ports:
       - "9090:9000"
-      - "127.0.0.1:9091:9001"
+      - "127.0.0.1:9092:9001"
     volumes:
       - langfuse_minio_data:/data
     healthcheck:

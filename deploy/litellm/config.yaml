@@ -6,7 +6,8 @@ model_list:
     litellm_params:
       model: openrouter/stealth/ox-alpha
 
-  # 免费备选：主模型 429（免费池日限）时自动降级，保障冒烟栈可用
+  # 备选模型不在 Proxy 层串行尝试：免费池额度耗尽时会把首字等待放大，
+  # 由应用层快速返回明确错误；更换有额度的 API Key 后只需修改主模型。
   - model_name: nvidia/nemotron-3-super-120b-a12b:free
     litellm_params:
       model: openrouter/nvidia/nemotron-3-super-120b-a12b:free
@@ -22,11 +23,8 @@ model_list:
 litellm_settings:
   drop_params: true
   telemetry: false
-  num_retries: 1
-  fallbacks:
-    - stealth/ox-alpha:
-        - nvidia/nemotron-3-super-120b-a12b:free
-        - google/gemma-4-31b-it:free
+  # 配额耗尽时重试只会重复触发 429，应用层负责一次清晰失败提示。
+  num_retries: 0
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY

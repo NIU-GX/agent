@@ -21,23 +21,11 @@ from rag.observe import record_retrieval_span
 from shared.rag_store import Principal
 
 from app.core.deps import take_deposited_rag_diagnostics, take_rag_diagnostics
+from app.core.run_tracking import track_run
 from app.core.security import require_principal
 
 logger = get_logger(__name__)
 router = APIRouter()
-
-_POINTER_EVENTS = frozenset({"strategy", "final", "error", "hitl"})
-
-_EVENT_STATUS = {
-    "strategy": "started",
-    "final": "succeeded",
-    "error": "failed",
-    "hitl": "awaiting_hitl",
-}
-
-
-def _status_for_event(event_type: str) -> str:
-    return _EVENT_STATUS.get(event_type, "started")
 
 
 async def _collect_low_score_badcase(
@@ -76,7 +64,7 @@ class HitlResumeRequest(BaseModel):
 
 
 def _diagnostics_for_final(event) -> dict[str, Any] | None:
-    """取本请求的检索诊断：需要 SSE 开关或存在 trace_id（挂 Langfuse 子 span）。"""
+    """取本请求的检索诊断（run_finished 终态时）：需要 SSE 开关或存在 trace_id。"""
     trace_id = str((event.data or {}).get("trace_id") or "")
     if not settings.rag_sse_diagnostics and not trace_id:
         return None
@@ -142,35 +130,6 @@ async def _record_user_message(
         logger.warning("user message persist failed: %s", exc)
 
 
-async def _persist_run_pointer(
-    container: Any,
-    *,
-    event_type: str,
-    data: dict[str, Any],
-    tenant_id: str | None,
-) -> None:
-    """仅写入 session/run/trace 指针，不落工具轨迹。"""
-    run_id = data.get("run_id")
-    session_id = data.get("session_id")
-    if not run_id or not session_id:
-        return
-    store = getattr(container, "run_store", None)
-    if store is None:
-        return
-    try:
-        await store.upsert(
-            run_id=str(run_id),
-            session_id=str(session_id),
-            trace_id=data.get("trace_id"),
-            langfuse_url=data.get("langfuse_url"),
-            strategy=data.get("strategy"),
-            status=_status_for_event(event_type),
-            tenant_id=tenant_id,
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("agent run pointer persist failed: %s", exc)
-
-
 @router.post("/chat/stream")
 async def chat_stream(
     body: ChatRequest,
@@ -182,9 +141,15 @@ async def chat_stream(
     requested = set(body.knowledge_base_ids or [])
     if requested and (not principal.is_admin and not requested.issubset(principal.kb_ids)):
         raise HTTPException(status_code=403, detail="knowledge base access denied")
-    if not requested:
+    # 明确关闭 RAG 时无需查询租户知识库和 active version；这段查询会阻塞
+    # 首个 SSE 事件，闲聊请求应直接进入模型调用。
+    if not requested and body.enable_rag is not False:
         requested = {item["id"] for item in await container.rag_store.list_knowledge_bases(principal)}
-    active_versions = await container.rag_store.active_version_ids(principal.tenant_id, requested)
+    active_versions = (
+        await container.rag_store.active_version_ids(principal.tenant_id, requested)
+        if requested
+        else set()
+    )
     # 会话历史：开始即落 user 消息（他人会话 404；新会话在此创建）
     await _record_user_message(
         getattr(container, "chat_sessions", None),
@@ -193,24 +158,34 @@ async def chat_stream(
         message=body.message,
     )
     diag_key = uuid.uuid4().hex
+    run_id = str(uuid.uuid4())
     scope = {
         "tenant_id": principal.tenant_id,
         "kb_ids": sorted(requested),
         "active_version_ids": sorted(active_versions),
-        # LangGraph 子任务里 ContextVar 不可跨回；适配器按此 key 存诊断，final 时取走
+        # LangGraph 子任务里 ContextVar 不可跨回；适配器按此 key 存诊断，终态时取走
         "_diag_key": diag_key,
     }
 
     async def event_generator():
-        async for event in container.agent.run_stream(
+        events = container.agent.run_stream(
             message=body.message,
             strategy=body.strategy,
             enable_rag=body.enable_rag,
             session_id=session_id,
             skills=list(body.skills or []),
             retrieval_scope=scope,
+            run_id=run_id,
+        )
+        async for event in track_run(
+            getattr(container, "run_store", None),
+            events,
+            run_id=run_id,
+            session_id=session_id,
+            tenant_id=principal.tenant_id,
+            strategy=body.strategy.value if hasattr(body.strategy, "value") else str(body.strategy),
         ):
-            if event.type == "final":
+            if event.type == "run_finished":
                 # 检索诊断：优先取按请求 key 存放的载荷，回退 ContextVar（兼容直调/单测）
                 data = take_deposited_rag_diagnostics(diag_key) or _diagnostics_for_final(event)
                 if data:
@@ -235,13 +210,6 @@ async def chat_stream(
                     session_id=session_id,
                     data=event.data or {},
                 )
-            if event.type in _POINTER_EVENTS:
-                await _persist_run_pointer(
-                    container,
-                    event_type=event.type,
-                    data=event.data or {},
-                    tenant_id=principal.tenant_id,
-                )
             payload = event.model_dump()
             yield f"event: {event.type}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
@@ -254,7 +222,7 @@ async def chat_resume(
     request: Request,
     principal: Principal = Depends(require_principal),
 ):
-    """HITL 审批后恢复 Plan-and-Execute（依赖 checkpoint thread_id）。"""
+    """HITL（计划审批 / 工具权限）恢复：续跑同一 checkpoint thread，登记为新 run 行。"""
     container = request.app.state.container
     requested = {item["id"] for item in await container.rag_store.list_knowledge_bases(principal)}
     scope = {
@@ -268,17 +236,27 @@ async def chat_resume(
         "approved": body.approved,
         "plan_steps": body.plan_steps,
     }
+    run_id = str(uuid.uuid4())
 
     async def event_generator():
-        async for event in container.agent.run_stream(
+        events = container.agent.run_stream(
             message=body.message or "(resume)",
             strategy=body.strategy,
             enable_rag=body.enable_rag,
             session_id=body.session_id,
             resume_value=resume_value,
             retrieval_scope=scope,
+            run_id=run_id,
+        )
+        async for event in track_run(
+            getattr(container, "run_store", None),
+            events,
+            run_id=run_id,
+            session_id=str(body.session_id or ""),
+            tenant_id=principal.tenant_id,
+            strategy=body.strategy.value if hasattr(body.strategy, "value") else str(body.strategy),
         ):
-            if event.type == "final":
+            if event.type == "run_finished":
                 data = _diagnostics_for_final(event)
                 if data:
                     trace_id = str((event.data or {}).get("trace_id") or "")
@@ -289,15 +267,8 @@ async def chat_resume(
                         yield f"event: rag.diagnostics\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
                 _spawn_assistant_message(
                     getattr(container, "chat_sessions", None),
-                    session_id=body.session_id,
+                    session_id=str(body.session_id or ""),
                     data=event.data or {},
-                )
-            if event.type in _POINTER_EVENTS:
-                await _persist_run_pointer(
-                    container,
-                    event_type=event.type,
-                    data=event.data or {},
-                    tenant_id=principal.tenant_id,
                 )
             payload = event.model_dump()
             yield f"event: {event.type}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"

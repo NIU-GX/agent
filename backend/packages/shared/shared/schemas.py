@@ -122,14 +122,51 @@ class Citation(BaseModel):
     score: float = 0.0
 
 
+class ChatEventType(str, Enum):
+    """SSE 事件模型 v2：按运行生命周期语义建模（破坏性重设计，无旧类型兼容层）。
+
+    - run_started / run_finished / run_failed / hitl_required：运行级事件，由 runtime 层产出
+    - 其余过程事件由 harness/events 投影器从 transcript 增量单点产出
+    """
+
+    RUN_STARTED = "run_started"
+    THOUGHT = "thought"
+    PLAN = "plan"
+    TOOL_CALL = "tool_call"
+    TOOL_RESULT = "tool_result"
+    AGENT_STARTED = "agent_started"
+    AGENT_FINISHED = "agent_finished"
+    CITATION = "citation"
+    MESSAGE_DELTA = "message_delta"
+    CONTEXT_COMPACTED = "context_compacted"
+    RUN_FINISHED = "run_finished"
+    RUN_FAILED = "run_failed"
+    HITL_REQUIRED = "hitl_required"
+
+
+#: tool_call/tool_result 以 call_id（LLM 返回的 tool_call id）关联，并行执行下消费端凭 id 配对
+V2_EVENT_TYPES: frozenset[str] = frozenset(t.value for t in ChatEventType)
+
+
 class ChatEvent(BaseModel):
-    """SSE 事件载荷（前端按 type 渲染时间线）。"""
+    """SSE 事件载荷（前端按 type 渲染时间线）。
+
+    v2 载荷约定：
+    - run_started: run_id/session_id/thread_id/strategy/routing/activated_skills/trace_id/langfuse_url
+    - thought: text；plan: steps
+    - tool_call: call_id/name/arguments(/agent)；tool_result: call_id/name/ok(/error_code/agent)
+    - agent_started / agent_finished: agent/goal(/ok)
+    - citation: citations；message_delta: text
+    - context_compacted: before/after/dropped_messages
+    - run_finished: status/answer/citations/plan_steps/usage{prompt_tokens,completion_tokens,steps,compactions}/run_id/trace_id/langfuse_url
+    - run_failed: message/run_id/trace_id；hitl_required: kind/payload/run_id/trace_id
+    """
 
     type: str = Field(
         ...,
         description=(
-            "token|thought|tool_start|tool_end|skill_start|skill_end|"
-            "plan|citation|final|error|strategy|hitl|intent|agent_start|agent_end"
+            "run_started|thought|plan|tool_call|tool_result|agent_started|agent_finished|"
+            "citation|message_delta|context_compacted|run_finished|run_failed|hitl_required"
         ),
     )
     data: dict[str, Any] = Field(default_factory=dict)
@@ -154,17 +191,23 @@ class VoiceOptionsOut(BaseModel):
 
 
 class AgentRunOut(BaseModel):
-    """业务侧 run 指针（轨迹正文在 Langfuse）。"""
+    """业务侧 run 登记：状态机 + 度量；完整轨迹正文在 Langfuse。"""
 
     run_id: str
     session_id: str
     trace_id: str | None = None
     langfuse_url: str | None = None
     strategy: str | None = None
-    status: str = "started"
+    status: str = "running"
+    steps: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    compactions: int = 0
+    error: str | None = None
     tenant_id: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    ended_at: datetime | None = None
 
 
 class DocumentOut(BaseModel):

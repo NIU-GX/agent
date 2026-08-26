@@ -404,17 +404,31 @@ class ToolRegistry:
             items.append(item)
         return items
 
-    def openai_tools_schema(self, unlocked: set[str] | None = None) -> list[dict[str, Any]]:
-        """L1：core + meta + unlocked 的完整 schema（跳过 disabled）。"""
+    def openai_tools_schema(
+        self, unlocked: set[str] | None = None, *, include_meta: bool = True
+    ) -> list[dict[str, Any]]:
+        """L1：core + meta + unlocked 的完整 schema（跳过 disabled）。
+
+        include_meta=False 用于子代理（深度限制 1）：不注入任何 meta 工具 schema。
+        """
         unlocked = unlocked or set()
         result: list[dict[str, Any]] = []
         for name, schema in self._schemas.items():
             if not self._enabled.get(name, True):
                 continue
             tier = self._tiers.get(name, "optional")
+            if tier == "meta" and not include_meta:
+                continue
             if tier in {"core", "meta"} or name in unlocked:
                 result.append(schema)
         return result
+
+    def is_sequential(self, name: str) -> bool:
+        """写类工具（非 GET 的 webhook）标串行：同批调用按序执行，避免竞态。"""
+        meta = self._webhook_meta.get(name)
+        if meta:
+            return str(meta.get("method") or "GET").upper() not in {"GET", "HEAD"}
+        return False
 
     def format_catalog_prompt(self, unlocked: set[str] | None = None) -> str:
         lines = []
@@ -480,7 +494,7 @@ class ToolRegistry:
                     error_code="unknown_tool",
                     fixable=True,
                 )
-            elif name in {"list_tools", "activate_skill", "list_skills", "retrieve"}:
+            elif name in {"list_tools", "activate_skill", "list_skills", "retrieve", "spawn_subagent"}:
                 raw = await handler({**(arguments or {}), "__state__": state})
             else:
                 raw = await handler(arguments or {})

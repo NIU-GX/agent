@@ -41,6 +41,9 @@ def to_proxy_model(model: str) -> str:
 class LLMGateway:
     """面向业务的 LLM 统一入口：一律经 LiteLLM Proxy（一把 sk）。"""
 
+    # Agent harness 用此能力标记选择结构化流式路径；兼容测试 FakeLLM 仍走 chat。
+    supports_structured_stream = True
+
     def __init__(
         self,
         *,
@@ -127,6 +130,43 @@ class LLMGateway:
             self.circuit.record_failure()
             raise
         await self.usage_recorder.record(UsageRecord(model=model_name, request_id=request_id))
+
+    async def chat_stream_response(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        model: str | None = None,
+        temperature: float = 0.2,
+        tools: list[dict[str, Any]] | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """流式返回 OpenAI delta，保留文本、工具调用片段和最终 usage。"""
+        if not self.circuit.allow():
+            raise RuntimeError("llm circuit open: upstream temporarily unavailable")
+        model_name = model or settings.llm_chat_model
+        await self.rate_limiter.acquire(tokens=1)
+        usage: dict[str, Any] = {}
+        try:
+            async for event in self._litellm_stream_events(
+                messages,
+                model=model_name,
+                temperature=temperature,
+                tools=tools,
+            ):
+                usage = dict(event.get("usage") or usage)
+                yield event
+            self.circuit.record_success()
+        except Exception:
+            self.circuit.record_failure()
+            raise
+        await self.usage_recorder.record(
+            UsageRecord(
+                model=model_name,
+                prompt_tokens=int(usage.get("prompt_tokens", 0) or 0),
+                completion_tokens=int(usage.get("completion_tokens", 0) or 0),
+                total_tokens=int(usage.get("total_tokens", 0) or 0),
+                request_id=str(uuid.uuid4()),
+            )
+        )
 
     async def embed(self, texts: list[str], *, model: str | None = None) -> list[list[float]]:
         if not texts:
@@ -223,6 +263,42 @@ class LLMGateway:
                     yield content
             except Exception:  # noqa: BLE001
                 continue
+
+    async def _litellm_stream_events(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        model: str,
+        temperature: float,
+        tools: list[dict[str, Any]] | None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        import litellm
+
+        kwargs: dict[str, Any] = {
+            **self._litellm_common_kwargs(model=model),
+            "messages": messages,
+            "temperature": temperature,
+            "stream": True,
+        }
+        if tools:
+            kwargs["tools"] = tools
+            kwargs["tool_choice"] = "auto"
+        # LiteLLM/OpenAI 在支持时把 usage 放到最后一个 stream chunk。
+        kwargs["stream_options"] = {"include_usage": True}
+        stream = await litellm.acompletion(**kwargs)
+        async for chunk in stream:
+            body = chunk.model_dump() if hasattr(chunk, "model_dump") else dict(chunk)
+            choices = body.get("choices") or []
+            choice = choices[0] if choices else {}
+            delta = choice.get("delta") or {}
+            if hasattr(delta, "model_dump"):
+                delta = delta.model_dump()
+            yield {
+                "content": delta.get("content") or "",
+                "tool_calls": delta.get("tool_calls") or [],
+                "finish_reason": choice.get("finish_reason"),
+                "usage": body.get("usage") or {},
+            }
 
     async def _litellm_embed(self, texts: list[str], *, model: str) -> list[list[float]]:
         import litellm

@@ -1,4 +1,10 @@
-"""AgentRuntime：能力路由 + 策略图 + Postgres checkpoint + 真流式 SSE 投影。"""
+"""AgentRuntime：统一 harness loop + policy 注入 + Postgres checkpoint + v2 SSE 投影。
+
+四张策略图收敛为一张自循环 harness 图；CoT / ReAct / Plan-Execute 降级为
+prompt policy 注入，Multi-Agent 映射为 plan policy + spawn_subagent 派工。
+运行级事件（run_started / run_finished / run_failed / hitl_required）在此产出，
+过程事件全部经 harness.events.EventProjector 从 transcript 增量投影。
+"""
 
 from __future__ import annotations
 
@@ -10,21 +16,26 @@ from shared.config import settings
 from shared.logging import get_logger
 from shared.schemas import AgentStrategy, ChatEvent
 
-from agent_core.nodes import classify_routing, llm_route_strategy
-from agent_core.nodes.intent import RoutingPlan
+from agent_core.harness.context import ContextManager
+from agent_core.harness.events import EventProjector
+from agent_core.harness.graph import HarnessState, build_harness_graph
+from agent_core.harness.permissions import PermissionEngine
+from agent_core.harness.subagent import register_spawn_subagent
+from agent_core.nodes import llm_route_strategy
+from agent_core.nodes.intent import RoutingPlan, classify_routing, heuristic_routing
+from agent_core.policies import PlanPolicy, Policy, policy_for
 from agent_core.prompts import BuiltinPromptProvider, PromptProvider
 from agent_core.skills.registry import SkillRegistry
-from agent_core.state import AgentState
-from agent_core.strategies import (
-    build_cot_graph,
-    build_multi_agent_graph,
-    build_plan_execute_graph,
-    build_react_graph,
-)
 from agent_core.tools.registry import ToolRegistry
 from agent_core.tracing import refresh_trace_ids, start_trace
 
 logger = get_logger(__name__)
+
+
+def _is_interrupt_exc(exc: BaseException) -> bool:
+    if "Interrupt" in type(exc).__name__:
+        return True
+    return "interrupt" in str(exc).lower()
 
 
 class AgentRuntime:
@@ -43,12 +54,13 @@ class AgentRuntime:
         self.prompts: PromptProvider = prompt_provider or BuiltinPromptProvider()
         self._checkpointer: Any = None
         self._pg_pool: Any = None
-        self._graphs: dict[AgentStrategy, Any] = {}
+        # 子代理元工具：注册为 meta tier，默认对模型可见
+        register_spawn_subagent(tools, self)
 
     async def setup_checkpointer(self) -> None:
         """挂载 Postgres checkpointer；失败时降级为无持久化图。"""
         if not settings.agent_enable_checkpoint:
-            self._rebuild_graphs(checkpointer=None)
+            self._checkpointer = None
             return
         try:
             from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -64,41 +76,13 @@ class AgentRuntime:
             saver = AsyncPostgresSaver(self._pg_pool)
             await saver.setup()
             self._checkpointer = saver
-            self._rebuild_graphs(checkpointer=saver)
             logger.info("langgraph postgres checkpointer ready")
         except Exception as exc:  # noqa: BLE001
             logger.warning("checkpointer unavailable, running without persistence: %s", exc)
             self._checkpointer = None
-            self._pg_pool = None
-            self._rebuild_graphs(checkpointer=None)
-
-    def _rebuild_graphs(self, *, checkpointer: Any) -> None:
-        self._graphs = {
-            AgentStrategy.COT: build_cot_graph(
-                llm=self.llm,
-                tools=self.tools,
-                checkpointer=checkpointer,
-                prompts=self.prompts,
-            ),
-            AgentStrategy.REACT: build_react_graph(
-                llm=self.llm,
-                tools=self.tools,
-                checkpointer=checkpointer,
-                prompts=self.prompts,
-            ),
-            AgentStrategy.PLAN_EXECUTE: build_plan_execute_graph(
-                llm=self.llm,
-                tools=self.tools,
-                checkpointer=checkpointer,
-                prompts=self.prompts,
-            ),
-            AgentStrategy.MULTI_AGENT: build_multi_agent_graph(
-                llm=self.llm,
-                tools=self.tools,
-                checkpointer=checkpointer,
-                prompts=self.prompts,
-            ),
-        }
+            if self._pg_pool is not None:
+                await self._pg_pool.close()
+                self._pg_pool = None
 
     async def aclose(self) -> None:
         await self.tools.aclose()
@@ -106,6 +90,8 @@ class AgentRuntime:
             await self._pg_pool.close()
             self._pg_pool = None
         self._checkpointer = None
+
+    # ---------------- 路由 ----------------
 
     def _available_skill_names(self) -> list[str]:
         if not self.skills:
@@ -126,12 +112,16 @@ class AgentRuntime:
         enable_rag 显式传入时覆盖路由结果；strategy!=AUTO 时保留用户策略。
         """
         available = self._available_skill_names()
-        plan = await classify_routing(
-            self.llm,
-            message,
-            available_skills=available,
-            prompts=self.prompts,
-        )
+        if settings.agent_enable_llm_routing:
+            plan = await classify_routing(
+                self.llm,
+                message,
+                available_skills=available,
+                prompts=self.prompts,
+            )
+        else:
+            # AUTO 默认走本地路由：路由本身不应再占用一次完整 LLM 首字等待。
+            plan = heuristic_routing(message, available_skills=available)
 
         if strategy != AgentStrategy.AUTO:
             chosen = strategy
@@ -177,35 +167,47 @@ class AgentRuntime:
             return strategy
         return await llm_route_strategy(self.llm, message, prompts=self.prompts)
 
+    @staticmethod
+    def _policy_for(chosen: AgentStrategy, prompts: PromptProvider, agents: list[str]) -> Policy:
+        """策略图 → policy 映射；multi_agent 迁移为 plan + 子代理派工。"""
+        if chosen == AgentStrategy.COT:
+            return policy_for("cot", prompts)
+        if chosen == AgentStrategy.PLAN_EXECUTE:
+            return policy_for("plan", prompts)
+        if chosen == AgentStrategy.MULTI_AGENT:
+            return PlanPolicy(prompts, delegation=True)
+        return policy_for("react", prompts)
+
     def _preactivate_skills(self, skill_names: list[str]) -> dict[str, Any]:
         """会话级预激活 Skills → active_skills / unlocked_tools / skill_instructions。"""
         active: list[str] = []
         unlocked: set[str] = set()
         instructions: list[str] = []
-        events: list[dict[str, Any]] = []
+        activated: list[str] = []
         if not self.skills or not skill_names:
             return {
                 "active_skills": active,
                 "unlocked_tools": sorted(unlocked),
                 "skill_instructions": instructions,
-                "skill_events": events,
+                "activated_skills": activated,
             }
         for name in skill_names:
             result = self.skills.activate(name)
             if not result.get("ok"):
-                events.append({"name": name, "phase": "error", "error": result.get("error")})
                 continue
             active.append(name)
+            activated.append(name)
             unlocked.update(result.get("unlocked_tools") or [])
             body = result.get("body") or ""
             instructions.append(f"## Skill: {name}\n{body}".strip())
-            events.append({"name": name, "phase": "activated"})
         return {
             "active_skills": active,
             "unlocked_tools": sorted(unlocked),
             "skill_instructions": instructions,
-            "skill_events": events,
+            "activated_skills": activated,
         }
+
+    # ---------------- 主入口 ----------------
 
     async def run_stream(
         self,
@@ -217,253 +219,262 @@ class AgentRuntime:
         resume_value: Any | None = None,
         skills: list[str] | None = None,
         retrieval_scope: dict[str, Any] | None = None,
+        depth: int = 0,
+        fixed_policy: str | None = None,
+        forced_unlocked: list[str] | None = None,
+        trace_name: str = "agent.run",
+        parent_thread_id: str | None = None,
+        run_id: str | None = None,
     ) -> AsyncIterator[ChatEvent]:
-        if not self._graphs:
-            self._rebuild_graphs(checkpointer=None)
+        """执行一次 run 并产出 v2 事件流。
 
-        chosen, plan, effective_rag = await self.resolve_routing(
-            message=message,
-            strategy=strategy,
-            enable_rag=enable_rag,
-            skills=skills,
-        )
+        内部参数（depth/fixed_policy/forced_unlocked/trace_name/parent_thread_id）
+        供 spawn_subagent 派生嵌套运行时使用；run_id 可由调用方预生成以登记运行。
+        """
+        if fixed_policy:
+            # fixed_policy 取 policy 名（cot / react / plan），跳过路由
+            _policy_to_strategy = {
+                "cot": AgentStrategy.COT,
+                "react": AgentStrategy.REACT,
+                "plan": AgentStrategy.PLAN_EXECUTE,
+            }
+            chosen = _policy_to_strategy.get(fixed_policy, AgentStrategy.REACT)
+            effective_rag = True if enable_rag is None else bool(enable_rag)
+            plan = RoutingPlan(
+                enable_rag=effective_rag,
+                enable_web_search=False,
+                strategy=chosen.value,
+                reason="fixed policy",
+            )
+        else:
+            chosen, plan, effective_rag = await self.resolve_routing(
+                message=message,
+                strategy=strategy,
+                enable_rag=enable_rag,
+                skills=skills,
+            )
+
         thread_id = session_id or str(uuid.uuid4())
-        run_id = str(uuid.uuid4())
+        run_id = run_id or str(uuid.uuid4())
         skill_names = list(plan.skills)
         unlock_extra: set[str] = set()
         if plan.enable_web_search:
             unlock_extra.add("web_search")
 
-        yield ChatEvent(
-            type="intent",
-            data={
-                "enable_rag": plan.enable_rag,
-                "enable_web_search": plan.enable_web_search,
-                "strategy": plan.strategy,
-                "skills": list(plan.skills),
-                "agents": list(plan.agents),
-                "reason": plan.reason,
-            },
-        )
-
         trace = start_trace(
-            session_id=thread_id,
+            session_id=parent_thread_id or thread_id,
             strategy=chosen.value,
             skills=skill_names,
             enable_rag=effective_rag,
-            name="agent.run",
-        )
-        yield ChatEvent(
-            type="strategy",
-            data={
-                "strategy": chosen.value,
-                "session_id": thread_id,
-                "run_id": run_id,
-                "trace_id": trace.trace_id,
-                "langfuse_url": trace.langfuse_url,
-            },
+            name=trace_name,
         )
 
         pre = self._preactivate_skills(skill_names)
         unlocked = set(pre.get("unlocked_tools") or [])
         unlocked.update(unlock_extra)
+        if forced_unlocked is not None:
+            unlocked &= set(forced_unlocked)
         pre["unlocked_tools"] = sorted(unlocked)
 
-        for ev in pre.get("skill_events") or []:
-            if ev.get("phase") == "activated":
-                yield ChatEvent(type="skill_start", data={"name": ev.get("name")})
-                yield ChatEvent(
-                    type="skill_end",
-                    data={"name": ev.get("name"), "ok": True, "source": "preactivate"},
-                )
-            elif ev.get("phase") == "error":
-                yield ChatEvent(
-                    type="skill_end",
-                    data={
-                        "name": ev.get("name"),
-                        "ok": False,
-                        "error": ev.get("error"),
-                        "source": "preactivate",
-                    },
-                )
+        yield ChatEvent(
+            type="run_started",
+            data={
+                "run_id": run_id,
+                "session_id": thread_id,
+                "thread_id": thread_id,
+                "strategy": chosen.value,
+                "routing": plan.to_dict(),
+                "activated_skills": list(pre.get("activated_skills") or []),
+                "depth": depth,
+                "trace_id": trace.trace_id,
+                "langfuse_url": trace.langfuse_url,
+            },
+        )
 
-        graph = self._graphs[chosen]
+        policy = self._policy_for(chosen, self.prompts, list(plan.agents))
+        graph = build_harness_graph(
+            llm=self.llm,
+            tools=self.tools,
+            policy=policy,
+            context_manager=ContextManager(self.llm, prompts=self.prompts),
+            permissions=PermissionEngine(),
+            checkpointer=self._checkpointer,
+        )
+
+        initial: HarnessState = {
+            "messages": [{"role": "user", "content": policy.wrap_first_user(message)}],
+            "goal": message,
+            "iterations": 0,
+            "done": False,
+            "error": None,
+            "final_answer": "",
+            "plan_steps": [],
+            "plan_emitted": False,
+            "citations": [],
+            "usage": {},
+            "compactions": 0,
+            "last_compaction": None,
+            "pending_calls": None,
+            "awaiting_hitl": False,
+            "hitl_approved": False,
+            "plan_continue": False,
+            "thoughts": [],
+            "enable_rag": effective_rag,
+            "enable_web_search": bool(plan.enable_web_search),
+            "retrieval_scope": dict(retrieval_scope or {}),
+            "unlocked_tools": list(pre.get("unlocked_tools") or []),
+            "active_skills": list(pre.get("active_skills") or []),
+            "skill_instructions": list(pre.get("skill_instructions") or []),
+            "agents": list(plan.agents),
+            "depth": depth,
+            "thread_id": thread_id,
+        }
+
         config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
         cbs = trace.callbacks()
         if cbs:
             config["callbacks"] = cbs
             config["metadata"] = {
-                "langfuse_session_id": thread_id,
+                "langfuse_session_id": parent_thread_id or thread_id,
                 "strategy": chosen.value,
                 "skills": skill_names,
                 "enable_rag": effective_rag,
                 "enable_web_search": plan.enable_web_search,
+                "depth": depth,
             }
-            config["run_name"] = "agent.run"
-        initial: AgentState = {
-            "message": message,
-            "strategy": chosen.value,
-            "enable_rag": effective_rag,
-            "enable_web_search": bool(plan.enable_web_search),
-            "routing": plan.to_dict(),
-            "retrieval_scope": dict(retrieval_scope or {}),
-            "thoughts": [],
-            "plan_steps": [],
-            "plan_tasks": {},
-            "current_plan_task": None,
-            "plan_completed": [],
-            "plan_results": {},
-            "plan_context_parts": {},
-            "plan_citation_parts": {},
-            "current_step": 0,
-            "iterations": 0,
-            "pending_tool": None,
-            "tool_history": [],
-            "context": "",
-            "citations": [],
-            "final_answer": "",
-            "need_more": False,
-            "done": False,
-            "error": None,
-            "awaiting_hitl": False,
-            "active_skills": list(pre.get("active_skills") or []),
-            "unlocked_tools": list(pre.get("unlocked_tools") or []),
-            "skill_instructions": list(pre.get("skill_instructions") or []),
-            "skill_events": [],
-            "active_agents": list(plan.agents),
-            "agent_tasks": {},
-            "agent_results": {},
-            "agent_context_parts": {},
-            "agent_events": [],
-        }
+            config["run_name"] = trace_name
 
+        projector = EventProjector()
+        all_thoughts: list[str] = []
         final_answer = ""
         final_citations: list[Any] = []
         final_plan: list[str] = []
-        streamed_answer = False
+        iterations = 0
+        usage: dict[str, int] = {}
+        compactions = 0
+        streamed_final = False
+        run_error: str | None = None
+        # plan 事件只在 step 首次产出计划时发送一次（plan_emitted 标志由 step 节点写入；
+        # hitl_gate 恢复段的 plan_steps 更新不重发）
+        plan_event_sent = False
+        # 多轮会话 / HITL 恢复时，首个含 messages 的更新携带历史 transcript：
+        # 以本轮锚点消息（首条 user）为界跳过历史，避免事件重发
+        anchor_content = initial["messages"][0]["content"]
+        anchored = False
+
+        def _absorb(delta: dict[str, Any]) -> None:
+            nonlocal final_answer, final_citations, final_plan, iterations
+            nonlocal usage, compactions, run_error, streamed_final
+            if delta.get("final_answer"):
+                final_answer = str(delta["final_answer"])
+            if delta.get("error"):
+                run_error = str(delta["error"])
+            if delta.get("iterations") is not None:
+                iterations = int(delta["iterations"])
+            if delta.get("usage"):
+                usage = dict(delta["usage"])
+            if delta.get("compactions") is not None:
+                compactions = int(delta["compactions"])
+            if delta.get("plan_steps"):
+                final_plan = [str(s) for s in delta["plan_steps"]]
+            if delta.get("citations"):
+                final_citations = list(delta["citations"])
+            if "streamed_final" in delta:
+                streamed_final = bool(delta["streamed_final"])
 
         try:
-            if resume_value is not None:
-                from langgraph.types import Command
+            from langgraph.types import Command
 
+            if resume_value is not None:
                 stream_input: Any = Command(resume=resume_value)
             else:
                 stream_input = initial
 
-            async for update in graph.astream(stream_input, config=config, stream_mode="updates"):
+            stream_mode: Any = "updates"
+            if getattr(self.llm, "supports_structured_stream", False):
+                stream_mode = ["updates", "custom"]
+            async for update in graph.astream(stream_input, config=config, stream_mode=stream_mode):
+                if isinstance(update, tuple) and len(update) == 2:
+                    mode, payload = update
+                    if mode == "custom" and isinstance(payload, dict):
+                        if payload.get("type") == "message_delta":
+                            yield ChatEvent(type="message_delta", data={"text": str(payload.get("text") or "")})
+                        continue
+                    update = payload
                 if isinstance(update, dict) and "__interrupt__" in update:
-                    payload = update["__interrupt__"]
+                    payload = _serialize_interrupt(update["__interrupt__"])
                     trace = refresh_trace_ids(trace)
                     trace.flush()
+                    kind = ""
+                    if isinstance(payload, dict):
+                        kind = str(payload.get("kind") or "")
                     yield ChatEvent(
-                        type="hitl",
+                        type="hitl_required",
                         data={
+                            "kind": kind or "hitl",
+                            "payload": payload,
                             "session_id": thread_id,
                             "run_id": run_id,
-                            "payload": _serialize_interrupt(payload),
                             "trace_id": trace.trace_id,
                             "langfuse_url": trace.langfuse_url,
                         },
                     )
                     return
 
-                for node_name, delta in update.items():
+                if not isinstance(update, dict):
+                    continue
+                for delta in update.values():
                     if not isinstance(delta, dict):
                         continue
-                    for aev in delta.get("agent_events") or []:
-                        phase = aev.get("phase")
-                        agent_id = aev.get("agent") or node_name
-                        if phase == "start":
-                            yield ChatEvent(
-                                type="agent_start",
-                                data={
-                                    "agent": agent_id,
-                                    "task": aev.get("task"),
-                                    "node": node_name,
-                                },
-                            )
-                        elif phase == "end":
-                            yield ChatEvent(
-                                type="agent_end",
-                                data={
-                                    "agent": agent_id,
-                                    "ok": bool(aev.get("ok", True)),
-                                    "node": node_name,
-                                },
-                            )
-                    for thought in delta.get("thoughts") or []:
-                        yield ChatEvent(
-                            type="thought",
-                            data={"node": node_name, "text": thought, "agent": node_name},
-                        )
-                    if delta.get("plan_steps"):
-                        final_plan = list(delta["plan_steps"])
-                        yield ChatEvent(type="plan", data={"steps": final_plan})
-                    if delta.get("awaiting_hitl"):
-                        yield ChatEvent(
-                            type="hitl",
-                            data={
-                                "session_id": thread_id,
-                                "run_id": run_id,
-                                "kind": "plan_approval",
-                                "plan_steps": delta.get("plan_steps") or final_plan,
-                                "trace_id": trace.trace_id,
-                                "langfuse_url": trace.langfuse_url,
-                            },
-                        )
-                    for sev in delta.get("skill_events") or []:
-                        yield ChatEvent(
-                            type="skill_start",
-                            data={"name": sev.get("name"), "phase": sev.get("phase")},
-                        )
-                        yield ChatEvent(
-                            type="skill_end",
-                            data={
-                                "name": sev.get("name"),
-                                "ok": sev.get("phase") == "activated",
-                                "source": "activate_skill",
-                            },
-                        )
-                    for item in delta.get("tool_history") or []:
-                        if item.get("result") is None:
-                            yield ChatEvent(
-                                type="tool_start",
-                                data={
-                                    "name": item.get("name"),
-                                    "arguments": item.get("arguments"),
-                                    "agent": item.get("agent"),
-                                },
-                            )
-                        else:
-                            yield ChatEvent(
-                                type="tool_end",
-                                data={
-                                    "name": item.get("name"),
-                                    "ok": bool((item.get("result") or {}).get("ok", True)),
-                                    "agent": item.get("agent"),
-                                },
-                            )
+                    # 顺序约定：压缩事件先于该步其余过程事件
+                    comp_info = delta.get("last_compaction")
+                    if comp_info:
+                        for ev in projector.project_compaction(
+                            before=int(comp_info.get("before") or 0),
+                            after=int(comp_info.get("after") or 0),
+                            dropped_messages=int(comp_info.get("dropped_messages") or 0),
+                        ):
+                            yield ev
+                    if delta.get("thoughts") or []:
+                        all_thoughts.extend(str(t) for t in delta["thoughts"])
+                        for ev in projector.project_thoughts(all_thoughts):
+                            yield ev
+                    _absorb(delta)
+                    if isinstance(delta.get("messages"), list):
+                        messages = delta["messages"]
+                        if not anchored:
+                            anchored = True
+                            for idx in range(len(messages) - 1, -1, -1):
+                                msg = messages[idx]
+                                if (
+                                    msg.get("role") == "user"
+                                    and msg.get("content") == anchor_content
+                                ):
+                                    projector.skip_to(idx)
+                                    break
+                        for ev in projector.project(messages):
+                            yield ev
+                    # 计划事件在消息投影之后发出：project_plan 会清空文本缓冲，
+                    # 避免计划首步文本随后又被当作中间步 thought 重放
+                    if delta.get("plan_emitted") and not plan_event_sent:
+                        plan_event_sent = True
+                        steps = [str(s) for s in (delta.get("plan_steps") or [])]
+                        for ev in projector.project_plan(steps):
+                            yield ev
                     if delta.get("citations"):
-                        final_citations = list(delta["citations"])
-                        yield ChatEvent(type="citation", data={"citations": final_citations})
-                    if delta.get("stream_tokens"):
-                        streamed_answer = True
-                        for tok in delta["stream_tokens"]:
-                            yield ChatEvent(type="token", data={"text": tok})
-                    if delta.get("final_answer"):
-                        final_answer = delta["final_answer"]
-                    if delta.get("error"):
-                        yield ChatEvent(type="error", data={"message": delta["error"]})
-        except Exception as exc:  # noqa: BLE001
-            if "Interrupt" in type(exc).__name__ or "interrupt" in str(exc).lower():
+                        for ev in projector.project_citations(list(delta["citations"])):
+                            yield ev
+        except Exception as exc:
+            if _is_interrupt_exc(exc):
                 trace = refresh_trace_ids(trace)
                 trace.flush()
                 yield ChatEvent(
-                    type="hitl",
+                    type="hitl_required",
                     data={
+                        "kind": "hitl",
+                        "payload": str(exc),
                         "session_id": thread_id,
                         "run_id": run_id,
-                        "payload": str(exc),
                         "trace_id": trace.trace_id,
                         "langfuse_url": trace.langfuse_url,
                     },
@@ -473,51 +484,59 @@ class AgentRuntime:
             trace = refresh_trace_ids(trace)
             trace.flush()
             yield ChatEvent(
-                type="error",
+                type="run_failed",
                 data={
                     "message": str(exc),
-                    "session_id": thread_id,
                     "run_id": run_id,
+                    "session_id": thread_id,
                     "trace_id": trace.trace_id,
-                    "langfuse_url": trace.langfuse_url,
                 },
             )
             return
 
-        if final_answer and not streamed_answer:
-            async for tok in self._stream_answer_tokens(final_answer):
-                yield ChatEvent(type="token", data={"text": tok})
+        if run_error:
+            trace = refresh_trace_ids(trace)
+            trace.flush()
+            yield ChatEvent(
+                type="run_failed",
+                data={
+                    "message": run_error,
+                    "run_id": run_id,
+                    "session_id": thread_id,
+                    "trace_id": trace.trace_id,
+                },
+            )
+            return
+
+        # 流式路径已经实时发送 message_delta；兼容非流式 FakeLLM 时再做分句投影。
+        answer = final_answer
+        if not streamed_final:
+            for ev in projector.finalize(answer):
+                yield ev
 
         trace = refresh_trace_ids(trace)
         trace.flush()
         yield ChatEvent(
-            type="final",
+            type="run_finished",
             data={
-                "answer": final_answer,
+                "status": "succeeded",
+                "answer": answer,
                 "citations": final_citations,
-                "strategy": chosen.value,
                 "plan_steps": final_plan,
+                "usage": {
+                    "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+                    "completion_tokens": int(usage.get("completion_tokens") or 0),
+                    "steps": int(iterations),
+                    "compactions": int(compactions),
+                },
                 "session_id": thread_id,
                 "run_id": run_id,
+                "strategy": chosen.value,
+                "routing": plan.to_dict(),
                 "trace_id": trace.trace_id,
                 "langfuse_url": trace.langfuse_url,
-                "routing": plan.to_dict(),
             },
         )
-
-    async def _stream_answer_tokens(self, answer: str) -> AsyncIterator[str]:
-        """优先用 chat_stream 重放式推送过长答案；短答案直接切块。"""
-        if len(answer) < 40:
-            yield answer
-            return
-        buf = ""
-        for ch in answer:
-            buf += ch
-            if ch in ("。", "！", "？", "\n", ".", "!", "?") and len(buf) >= 12:
-                yield buf
-                buf = ""
-        if buf:
-            yield buf
 
 
 def _serialize_interrupt(payload: Any) -> Any:

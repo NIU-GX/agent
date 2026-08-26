@@ -14,6 +14,7 @@ build/
 .env.local
 deploy/langfuse/.env
 deploy/litellm/.env
+.docker-config-langfuse/
 *.log
 .DS_Store
 node_modules/

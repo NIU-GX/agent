@@ -130,9 +130,41 @@ class Settings(BaseSettings):
     rag_rerank_mode: str = Field(default="llm", description="lexical|llm")
 
     agent_default_strategy: str = "react"
+    agent_enable_llm_routing: bool = Field(
+        default=False,
+        description="是否在 AUTO 路由前额外调用 LLM；关闭时使用本地启发式，避免首字延迟",
+    )
     agent_max_iterations: int = 8
     agent_enable_hitl: bool = False
     agent_enable_checkpoint: bool = True
+    # --- Harness：上下文预算 / 压缩 ---
+    agent_context_budget: int = Field(
+        default=24_000,
+        ge=1024,
+        description="单步 system+transcript 的 token 预算（启发式估算）",
+    )
+    agent_compact_threshold: float = Field(
+        default=0.8,
+        gt=0.0,
+        le=1.0,
+        description="估算超过 budget×threshold 时触发压缩",
+    )
+    agent_keep_recent_messages: int = Field(
+        default=6,
+        ge=1,
+        description="压缩时逐字保留的最近消息条数",
+    )
+    # --- Harness：子代理 ---
+    subagent_timeout_sec: float = Field(
+        default=120.0,
+        gt=0,
+        description="spawn_subagent 子代理运行超时；超时以失败结果返回父循环",
+    )
+    # --- Harness：工具权限模式（工具名 → allow|ask|deny；默认 allow）---
+    agent_tool_permissions: dict[str, str] = Field(
+        default_factory=dict,
+        description='危险工具权限映射，如 {"deploy_webhook": "ask"}',
+    )
     mcp_servers_json: str = Field(
         default="[]",
         description='MCP server 列表 JSON，如 [{"name":"fs","command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/data"]}]',

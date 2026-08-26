@@ -72,15 +72,15 @@ async def run_eval(body: EvalRunRequest, request: Request, _: None = Depends(req
             return await container.retrieve.retrieve(q)
 
         async def _run(row: dict, context: str) -> str:
-            answer_parts: list[str] = []
+            answer = ""
             async for ev in container.agent.run_stream(
                 message=row["question"],
                 strategy=AgentStrategy.REACT,
                 enable_rag=True,
             ):
-                if ev.type == "final":
-                    answer_parts.append(str(ev.data.get("answer") or ""))
-            return answer_parts[-1] if answer_parts else ""
+                if ev.type == "run_finished":
+                    answer = str(ev.data.get("answer") or "")
+            return answer
 
         async def _judge(*, question: str, answer: str, context: str) -> tuple[float, float]:
             return await deepeval_generation_scores(
@@ -112,15 +112,15 @@ async def run_eval(body: EvalRunRequest, request: Request, _: None = Depends(req
                 strategy=strategy,
                 enable_rag=True,
             ):
-                if ev.type == "tool_start":
+                if ev.type == "tool_result":
                     name = ev.data.get("name")
                     if name:
                         tools_used.append(str(name))
-                if ev.type == "skill_start":
-                    name = ev.data.get("name")
-                    if name and name not in skills_used:
-                        skills_used.append(str(name))
-                if ev.type == "final":
+                if ev.type == "run_started":
+                    for name in ev.data.get("activated_skills") or []:
+                        if name and name not in skills_used:
+                            skills_used.append(str(name))
+                if ev.type == "run_finished":
                     answer = ev.data.get("answer") or ""
 
             expected = list(row.get("expected_tools") or [])

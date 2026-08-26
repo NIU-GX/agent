@@ -64,6 +64,15 @@ BUILTIN_PROMPTS: dict[str, str] = {
         '{"pass": true/false, "reason": "...", "revised": "必要时给出修订后的完整答案"}。'
         "若上下文不足却给出具体事实，应 pass=false。"
     ),
+    "harness.compact": (
+        "你是会话摘要器。把以下对话前情压缩成要点摘要，"
+        "保留关键事实、工具调用结论、数字与决定；用简洁中文输出。"
+    ),
+    "plan.first_step": (
+        "先列出执行计划（2-5 个编号步骤），随后逐步执行："
+        "可并行的独立任务用 spawn_subagent 工具派发子代理，"
+        "其余按计划调用合适工具完成，最后汇总作答。"
+    ),
     "multi_agent.supervisor": (
         "你是多 Agent 督导。根据用户问题与路由计划，为将启用的子智能体各写一句委派任务。"
         "只输出 JSON："
@@ -166,6 +175,18 @@ BUILTIN_PROMPT_SEEDS: list[dict[str, str]] = [
         "name": "Multi-Agent 汇总专员",
         "description": "synthesizer 系统提示。",
         "content": BUILTIN_PROMPTS["multi_agent.synthesizer"],
+    },
+    {
+        "key": "harness.compact",
+        "name": "上下文压缩摘要",
+        "description": "harness 压缩（compaction）时的一次性摘要 system 提示。",
+        "content": BUILTIN_PROMPTS["harness.compact"],
+    },
+    {
+        "key": "plan.first_step",
+        "name": "Plan 策略首步计划指令",
+        "description": "plan policy 首步注入的计划前缀指令。",
+        "content": BUILTIN_PROMPTS["plan.first_step"],
     },
 ]
 

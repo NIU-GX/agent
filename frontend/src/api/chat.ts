@@ -16,8 +16,108 @@ export type AgentRunPointer = {
   updated_at?: string | null
 }
 
+/**
+ * SSE 事件模型 v2：按运行生命周期语义建模。
+ * tool_call / tool_result 以 call_id（LLM 返回的 tool_call id）关联，
+ * 并行执行下事件允许交错，消费端凭 call_id 配对。
+ */
+export type ChatEventType =
+  | 'run_started'
+  | 'thought'
+  | 'plan'
+  | 'tool_call'
+  | 'tool_result'
+  | 'agent_started'
+  | 'agent_finished'
+  | 'citation'
+  | 'message_delta'
+  | 'context_compacted'
+  | 'run_finished'
+  | 'run_failed'
+  | 'hitl_required'
+
+export type RoutingInfo = {
+  enable_rag?: boolean
+  enable_web_search?: boolean
+  strategy?: string
+  skills?: string[]
+  agents?: string[]
+  reason?: string
+}
+
+export type RunStartedData = {
+  run_id: string
+  session_id: string
+  thread_id?: string
+  strategy: string
+  routing?: RoutingInfo
+  activated_skills?: string[]
+  trace_id?: string
+  langfuse_url?: string
+}
+
+export type ToolCallEventData = {
+  call_id: string
+  name: string
+  arguments?: Record<string, unknown>
+}
+
+export type ToolResultEventData = {
+  call_id: string
+  name: string
+  ok: boolean
+  error_code?: string
+}
+
+export type AgentEventData = {
+  agent: string
+  goal?: string
+  ok?: boolean
+}
+
+export type UsageSummary = {
+  prompt_tokens: number
+  completion_tokens: number
+  steps: number
+  compactions: number
+}
+
+export type RunFinishedData = {
+  status: string
+  answer: string
+  citations: Array<Record<string, unknown>>
+  plan_steps: string[]
+  usage?: UsageSummary
+  run_id: string
+  session_id?: string
+  trace_id?: string
+  langfuse_url?: string
+}
+
+export type RunFailedData = {
+  message: string
+  run_id: string
+  session_id?: string
+  trace_id?: string
+}
+
+export type CompactionEventData = {
+  before: number
+  after: number
+  dropped_messages: number
+}
+
+export type HitlRequiredData = {
+  kind: string
+  payload: Record<string, unknown>
+  session_id?: string
+  run_id: string
+  trace_id?: string
+  langfuse_url?: string
+}
+
 export type ChatEvent = {
-  type: string
+  type: ChatEventType | string
   data: Record<string, unknown>
 }
 

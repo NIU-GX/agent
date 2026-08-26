@@ -60,7 +60,11 @@ async def test_registry_sync_webhook_and_catalog():
             {
                 "name": "weather",
                 "description": "get weather",
-                "parameters": {"type": "object", "properties": {}},
+                "parameters": {
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}},
+                    "required": ["city"],
+                },
                 "webhook_url": "https://example.com/w",
                 "webhook_method": "POST",
                 "webhook_headers": {},
@@ -90,6 +94,8 @@ async def test_registry_sync_webhook_and_catalog():
         resp.json = lambda: {"ok": True}
         client.request = AsyncMock(return_value=resp)
         tools.set_enabled("weather", True)
-        result = await tools.call("weather", {"city": "SZ"})
+        result = await tools.call(
+            "weather", {"city": "SZ"}, state={"unlocked_tools": ["weather"]}
+        )
         assert result["ok"] is True
         client.request.assert_awaited()

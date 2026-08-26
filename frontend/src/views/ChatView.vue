@@ -1,4 +1,4 @@
-﻿<template>
+<template>
   <div class="chat-shell">
     <main class="chat-main">
       <div class="thread-head">
@@ -55,13 +55,13 @@
               <div class="content">
                 <!-- 生成中断且无内容：醒目错误条 -->
                 <div v-if="msg.status === 'interrupted' && !msg.content" class="interrupted">
-                  生成中断，请重试或换个问法。
+                  {{ msg.errorMessage || '生成中断，请重试或换个问法。' }}
                 </div>
                 <template v-else>
                   <div class="prose md" v-html="msg.html" />
                   <span v-if="msg.status === 'streaming'" class="cursor" aria-hidden="true" />
                   <p v-if="msg.status === 'interrupted'" class="interrupted-note">
-                    生成中断，以上内容可能不完整。
+                    {{ msg.errorMessage || '生成中断，以上内容可能不完整。' }}
                   </p>
                 </template>
 
@@ -109,23 +109,42 @@
             </div>
           </template>
 
-          <!-- 本轮执行过程（沿 activity 事件流语义，可折叠） -->
+          <!-- 本轮执行过程（v2 事件流：工具按 call_id 配对，可折叠） -->
           <div v-if="activity.length" class="activity">
             <button type="button" class="activity-toggle" @click="showActivity = !showActivity">
               <span>{{ showActivity ? '收起过程' : '查看过程' }}</span>
               <span class="count">{{ activity.length }}</span>
             </button>
             <ul v-show="showActivity" class="activity-list">
-              <li v-for="(item, idx) in activity" :key="idx" :class="item.kind">
-                <span class="tag">{{ labelOf(item.kind) }}</span>
-                <a
-                  v-if="item.href"
-                  class="detail link"
-                  :href="item.href"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >{{ item.summary }}</a>
-                <span v-else class="detail">{{ item.summary }}</span>
+              <li v-for="(item, idx) in activity" :key="idx" :class="activityClass(item)">
+                <span class="tag">{{ labelOf(item) }}</span>
+                <!-- 工具卡：call_id 配对，进行中 / 成功 / 失败 -->
+                <span v-if="item.kind === 'tool'" class="detail">
+                  <span class="state-dot" :class="item.state" aria-hidden="true">{{
+                    item.state === 'running' ? '…' : item.state === 'ok' ? '✓' : '✕'
+                  }}</span>
+                  <span class="tool-name">{{ item.name }}</span>
+                  <code v-if="item.arguments" class="tool-args">{{ item.arguments }}</code>
+                  <em v-if="item.errorCode" class="tool-error">{{ item.errorCode }}</em>
+                </span>
+                <!-- 子代理卡 -->
+                <span v-else-if="item.kind === 'agent'" class="detail">
+                  <span class="state-dot" :class="item.state" aria-hidden="true">{{
+                    item.state === 'running' ? '…' : item.state === 'ok' ? '✓' : '✕'
+                  }}</span>
+                  <span class="tool-name">{{ item.name }}</span>
+                  <span v-if="item.goal" class="tool-goal">{{ item.goal }}</span>
+                </span>
+                <template v-else>
+                  <a
+                    v-if="'href' in item && item.href"
+                    class="detail link"
+                    :href="item.href"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >{{ item.summary }}</a>
+                  <span v-else class="detail">{{ item.summary }}</span>
+                </template>
               </li>
             </ul>
             <p v-if="langfuseUrl" class="trace-link-wrap">
@@ -136,7 +155,9 @@
           </div>
 
           <div v-if="pendingHitl" class="hitl">
-            <div class="hitl-head">需要你确认执行计划</div>
+            <div class="hitl-head">
+              {{ pendingHitl.kind === 'tool_permission' ? '需要你确认工具调用' : '需要你确认执行计划' }}
+            </div>
             <ol v-if="hitlSteps.length" class="plan">
               <li v-for="(step, i) in hitlSteps" :key="i">{{ step }}</li>
             </ol>
@@ -234,18 +255,6 @@
                 <span aria-hidden="true">☰</span><span>{{ preferenceLabel }}</span>
               </button>
               <div v-if="settingsOpen" class="settings-pop">
-                <div class="settings-section">
-                  <span class="settings-label">回答方式</span>
-                  <div class="settings-options" role="group" aria-label="策略">
-                    <button
-                      v-for="opt in strategyOptions"
-                      :key="opt.value"
-                      type="button"
-                      :class="{ on: strategy === opt.value }"
-                      @click="strategy = opt.value"
-                    >{{ opt.label }}</button>
-                  </div>
-                </div>
                 <div class="settings-section">
                   <span class="settings-label">知识库</span>
                   <div class="settings-options" role="group" aria-label="RAG">
@@ -346,6 +355,7 @@ import {
   send,
   sessionId,
   langfuseUrl,
+  type ActivityItem,
 } from '../composables/useConversation'
 import {
   invalidateSessions,
@@ -362,18 +372,11 @@ const route = useRoute()
 const router = useRouter()
 
 /* ---------------- 偏好 ---------------- */
-const strategy = ref('auto')
+// 策略由后端自动路由；前端不暴露已经收敛为 policy 的内部实现名。
+const strategy = 'auto'
 const enableRag = ref<boolean | null>(null)
 const selectedKbIds = ref<string[]>([])
 const kbOptions = ref<KnowledgeBaseItem[]>([])
-
-const strategyOptions = [
-  { value: 'auto', label: 'Auto' },
-  { value: 'cot', label: 'CoT' },
-  { value: 'react', label: 'ReAct' },
-  { value: 'plan_execute', label: 'Plan' },
-  { value: 'multi_agent', label: 'Multi' },
-] as const
 
 const ragOptions = [
   { value: null as boolean | null, label: 'RAG·Auto', title: '由意图路由决定是否检索知识库' },
@@ -446,6 +449,11 @@ const renderedMessages = computed(() =>
   })),
 )
 
+/** 过程条目 CSS 类：工具/子代理卡与其余信息条目统一着色 */
+function activityClass(item: ActivityItem): string {
+  return item.kind
+}
+
 const shortId = computed(() => (sessionId.value || '').slice(0, 8))
 const hitlSteps = computed(() => planSteps())
 const activeSessionTitle = computed(() => {
@@ -457,7 +465,7 @@ const activeSessionTitle = computed(() => {
 const preferenceLabel = computed(() => {
   const rag = enableRag.value === true ? '知识库开' : enableRag.value === false ? '知识库关' : '自动'
   const kb = selectedKbIds.value.length ? `·${selectedKbIds.value.length}库` : ''
-  return strategy.value === 'auto' ? `${rag}${kb}` : `${strategy.value} · ${rag}${kb}`
+  return `${rag}${kb}`
 })
 
 const primaryActionTitle = computed(() => {
@@ -576,12 +584,12 @@ watch([activity, pendingHitl], () => {
   if (autoFollow.value) void nextTick(() => jumpBottom())
 })
 
-/* 过程可见性：intent / hitl / error 到达时自动展开 */
+/* 过程可见性：中断确认 / 错误到达时自动展开 */
 watch(
   activity,
   (list) => {
     const last = list[list.length - 1]
-    if (last && ['intent', 'hitl', 'error'].includes(last.kind)) showActivity.value = true
+    if (last && ['hitl', 'error'].includes(last.kind)) showActivity.value = true
   },
   { deep: true },
 )
@@ -599,7 +607,7 @@ async function sendCurrent() {
   void nextTick(autoResize)
   autoFollow.value = true
   await send(payload, {
-    strategy: strategy.value,
+    strategy,
     enableRag: enableRag.value,
     skills: selectedSkills.value,
     knowledgeBaseIds: selectedKbIds.value.length ? selectedKbIds.value : undefined,
@@ -1384,15 +1392,54 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-.activity-list li.intent .tag { background: var(--accent-soft); color: var(--accent); }
-.activity-list li.tool .tag { background: var(--warn-soft); color: var(--warn); }
-.activity-list li.skill .tag { background: var(--ok-soft); color: var(--ok); }
+.activity-list li.intent .tag,
+.activity-list li.route .tag { background: var(--accent-soft); color: var(--accent); }
+.activity-list li.tool .tag,
+.activity-list li.agent .tag { background: var(--warn-soft); color: var(--warn); }
+.activity-list li.skill .tag,
+.activity-list li.compaction .tag { background: var(--ok-soft); color: var(--ok); }
 .activity-list li.error .tag { background: var(--danger-soft); color: var(--danger); }
 
 .detail {
   color: var(--ink-2);
   min-width: 0;
   word-break: break-all;
+}
+
+/* 工具 / 子代理卡状态点 */
+.state-dot {
+  display: inline-block;
+  width: 16px;
+  text-align: center;
+  font-weight: 600;
+}
+.state-dot.running { color: var(--muted); animation: blink 1s step-start infinite; }
+.state-dot.ok { color: var(--ok); }
+.state-dot.failed { color: var(--danger); }
+
+.tool-name { font-weight: 500; }
+
+.tool-args {
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-soft);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.tool-error {
+  margin-left: 6px;
+  font-style: normal;
+  font-size: 11.5px;
+  color: var(--danger);
+}
+
+.tool-goal {
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--muted);
 }
 
 .detail.link {

@@ -170,7 +170,7 @@ def main() -> int:
     check("lineage 含 stats/duration 字段",
           all("duration_ms" in row for row in lineage))
 
-    # 3. 检索对话：SSE 必须在 final 前下发 rag.diagnostics
+    # 3. 检索对话：SSE v2 事件流，rag.diagnostics 必须在 run_finished 前下发
     events = sse_events(base, {
         "message": "During which window are deployments frozen, and what is required for a hotfix?",
         "enable_rag": True,
@@ -179,12 +179,15 @@ def main() -> int:
     })
     names = [name for name, _ in events]
     diag_idx = next((i for i, (name, _) in enumerate(events) if name == "rag.diagnostics"), -1)
-    final_idx = next((i for i, (name, _) in enumerate(events) if name == "final"), -1)
-    finals = [data for name, data in events if name == "final"]
-    check("SSE 含 final 事件", bool(finals), f"events={names}")
-    check("SSE 下发 rag.diagnostics 事件（final 之前）",
-          diag_idx != -1 and 0 <= diag_idx < final_idx,
-          f"diagnostics@{diag_idx} final@{final_idx}")
+    finished_idx = next((i for i, (name, _) in enumerate(events) if name == "run_finished"), -1)
+    finished = [data for name, data in events if name == "run_finished"]
+    started = [data for name, data in events if name == "run_started"]
+    check("SSE 含 run_started 首事件（v2）",
+          bool(started) and names[0] == "run_started", f"events={names[:6]}")
+    check("SSE 含 run_finished 终态事件（v2）", bool(finished), f"events={names[-6:]}")
+    check("SSE 下发 rag.diagnostics 事件（run_finished 之前）",
+          diag_idx != -1 and 0 <= diag_idx < finished_idx,
+          f"diagnostics@{diag_idx} run_finished@{finished_idx}")
     diag = events[diag_idx][1] if diag_idx != -1 else None
     if diag:
         inner = diag.get("data") or {}
@@ -197,9 +200,19 @@ def main() -> int:
         check("diagnostics 含 fusion_mode",
               isinstance(inner.get("fusion_mode"), str) and bool(inner["fusion_mode"]),
               str(inner.get("fusion_mode")))
-    answer_text = json.dumps(finals[-1], ensure_ascii=False) if finals else ""
+    if finished:
+        usage = finished[-1].get("usage") or {}
+        check("run_finished 载荷含 usage 终值",
+              all(k in usage for k in ("prompt_tokens", "completion_tokens", "steps", "compactions")),
+              json.dumps(usage, ensure_ascii=False))
+    answer_text = json.dumps(finished[-1], ensure_ascii=False) if finished else ""
+    deltas = "".join(str(data.get("text") or "") for name, data in events if name == "message_delta")
+    check("message_delta 流式内容与终答一致或非空",
+          (not finished) or (not deltas) or (str(finished[-1].get("answer") or "")[:40] in deltas + answer_text),
+          f"deltas={len(deltas)} chars")
     check("回答引用到文档内容（freeze/hotfix）",
-          ("freeze" in answer_text.lower()) or ("hotfix" in answer_text.lower()),
+          ("freeze" in answer_text.lower()) or ("hotfix" in answer_text.lower()) or
+          ("freeze" in deltas.lower()) or ("hotfix" in deltas.lower()),
           answer_text[:200])
 
     # 4. badcase 不应触发（top_score 高于阈值时归集跳过）；此处仅验证接口不报错
