@@ -158,6 +158,50 @@ async def test_run_failed_event_on_llm_error():
 
 
 @pytest.mark.asyncio
+async def test_release_runtime_applies_model_instructions_and_allowed_tools():
+    class RecordingLLM(ScriptedLLM):
+        def __init__(self, responses) -> None:
+            super().__init__(responses)
+            self.calls = []
+
+        async def chat(self, messages, **kwargs):
+            self.calls.append({"messages": messages, "kwargs": kwargs})
+            return await super().chat(messages, **kwargs)
+
+    llm = RecordingLLM(
+        [_call_resp("release-call", "release_tool", {}), _text_resp("release answer")]
+    )
+    tools = ToolRegistry(retriever=_Retriever())
+
+    async def release_tool(_arguments):
+        return {"ok": True, "source": "release"}
+
+    tools.register(
+        "release_tool",
+        {
+            "type": "function",
+            "function": {"name": "release_tool", "description": "release only", "parameters": {}},
+        },
+        release_tool,
+        tier="optional",
+    )
+    runtime = AgentRuntime(llm=llm, tools=tools)
+    events = await _collect(
+        runtime.run_stream(
+            message="run configured agent",
+            fixed_policy="react",
+            forced_unlocked=["release_tool"],
+            runtime_instructions=["Only answer from the approved release."],
+            model="release-model",
+        )
+    )
+
+    assert any(event.type == "tool_result" for event in events)
+    assert all(call["kwargs"]["model"] == "release-model" for call in llm.calls)
+    assert "Only answer from the approved release." in llm.calls[0]["messages"][0]["content"]
+
+
+@pytest.mark.asyncio
 async def test_plan_hitl_interrupt_emits_hitl_required(monkeypatch):
     monkeypatch.setattr(settings, "agent_enable_hitl", True)
     llm = ScriptedLLM([_text_resp("1. 检索资料\n2. 汇总作答")])

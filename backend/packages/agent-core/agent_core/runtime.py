@@ -225,6 +225,9 @@ class AgentRuntime:
         trace_name: str = "agent.run",
         parent_thread_id: str | None = None,
         run_id: str | None = None,
+        model: str | None = None,
+        runtime_instructions: list[str] | None = None,
+        max_iterations: int | None = None,
     ) -> AsyncIterator[ChatEvent]:
         """执行一次 run 并产出 v2 事件流。
 
@@ -270,10 +273,15 @@ class AgentRuntime:
         )
 
         pre = self._preactivate_skills(skill_names)
+        pre["skill_instructions"] = [
+            *list(runtime_instructions or []),
+            *list(pre.get("skill_instructions") or []),
+        ]
         unlocked = set(pre.get("unlocked_tools") or [])
         unlocked.update(unlock_extra)
         if forced_unlocked is not None:
-            unlocked &= set(forced_unlocked)
+            # 调用方提供的是本次运行最终允许的 optional tools，而不是增量候选集。
+            unlocked = set(forced_unlocked)
         pre["unlocked_tools"] = sorted(unlocked)
 
         yield ChatEvent(
@@ -299,6 +307,8 @@ class AgentRuntime:
             context_manager=ContextManager(self.llm, prompts=self.prompts),
             permissions=PermissionEngine(),
             checkpointer=self._checkpointer,
+            max_iterations=max_iterations,
+            model=model,
         )
 
         initial: HarnessState = {

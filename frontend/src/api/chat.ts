@@ -125,8 +125,18 @@ async function readSse(
   resp: Response,
   onEvent: (ev: ChatEvent) => void,
 ) {
-  if (!resp.ok || !resp.body) {
-    throw new Error(`chat failed: ${resp.status}`)
+  if (!resp.ok) {
+    let detail = ''
+    try {
+      const body = await resp.json() as { detail?: unknown }
+      detail = typeof body.detail === 'string' ? body.detail : ''
+    } catch {
+      // Keep the status-only fallback for non-JSON infrastructure errors.
+    }
+    throw new Error(detail || `chat failed: ${resp.status}`)
+  }
+  if (!resp.body) {
+    throw new Error('chat failed: empty response')
   }
   const reader = resp.body.getReader()
   const decoder = new TextDecoder()
@@ -155,6 +165,7 @@ async function readSse(
 export async function streamChat(
   body: {
     message: string
+    agent_id?: string
     strategy: string
     enable_rag?: boolean | null
     session_id?: string
@@ -170,6 +181,7 @@ export async function streamChat(
     skills: body.skills,
   }
   if (body.session_id) payload.session_id = body.session_id
+  if (body.agent_id) payload.agent_id = body.agent_id
   if (body.enable_rag !== undefined) payload.enable_rag = body.enable_rag
   if (body.knowledge_base_ids?.length) payload.knowledge_base_ids = body.knowledge_base_ids
   const resp = await fetch(`${API_BASE}/chat/stream`, {
@@ -196,6 +208,7 @@ export async function listChatRuns(sessionId: string, limit = 50): Promise<Agent
 export async function resumeChat(
   body: {
     session_id: string
+    agent_id?: string
     strategy?: string
     approved: boolean
     plan_steps?: string[]

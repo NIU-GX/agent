@@ -126,6 +126,7 @@ class Database:
         import shared.eval_run_store  # noqa: F401
         import shared.mcp_store  # noqa: F401
         import shared.online_eval  # noqa: F401
+        import shared.platform_store  # noqa: F401
         import shared.prompt_store  # noqa: F401
         import shared.rag_store  # noqa: F401
         import shared.run_store  # noqa: F401

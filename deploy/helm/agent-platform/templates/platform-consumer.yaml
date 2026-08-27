@@ -1,0 +1,26 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-platform-consumer
+spec:
+  replicas: {{ .Values.replicaCount.platformConsumer }}
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}-platform-consumer
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}-platform-consumer
+    spec:
+      containers:
+        - name: platform-consumer
+          image: {{ .Values.image.api }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python", "-m", "app.platform_consumer"]
+          envFrom:
+            - secretRef:
+                name: {{ .Release.Name }}-secrets
+            - configMapRef:
+                name: {{ .Release.Name }}-config
+          resources:
+            {{- toYaml .Values.resources.worker | nindent 12 }}

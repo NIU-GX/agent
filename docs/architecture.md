@@ -11,12 +11,15 @@ flowchart TB
   end
   subgraph backend [Backend backend/apps/api]
     API[FastAPI /api/v1]
-    Caps[Capabilities 发现]
+    Caps[Capabilities / Broker]
     Chat[Chat SSE]
+    Control[Platform Control Plane]
   end
   subgraph runtime [Agent Runtime backend/packages/agent-core]
     Intent[Intent / Capability Router]
     Strategies[CoT / ReAct / Plan-Execute / Multi-Agent]
+    Broker[Capability Broker]
+    Kernel[Run / Step / Action Kernel]
     Tools[ToolRegistry]
     MCP[McpToolBridge]
     Skills[SkillRegistry]
@@ -34,8 +37,12 @@ flowchart TB
   Caps --> MCP
   Caps --> Skills
   Chat --> Intent
+  Control --> Kernel
+  Control --> Broker
   Intent --> Strategies
   Strategies --> Tools
+  Strategies --> Broker
+  Broker --> Kernel
   Strategies --> Skills
   Tools --> MCP
   API --> RagWorker
@@ -59,8 +66,10 @@ flowchart TB
 - 前端**不**直连 Python 包；一律相对路径 `/api/v1/...`（开发 Vite 代理，生产 nginx 反代）。
 - 鉴权头：`X-API-Key`。
 - 对话：`POST /chat/stream`、`POST /chat/resume`，响应为 SSE：`event: {type}` + `data: ChatEvent JSON`。
+- 平台控制面：`/agents`、`/capabilities`、`/policies`、`/releases`、`/runs`、`/actions`、`/triggers`；所有资源按认证主体租户过滤。
+- Trigger 接收：`POST /triggers/{trigger_id}/events`；签名、时间窗口、来源和 `event_id` 校验后只创建 queued Run，长任务由队列消费者推进。
 - Run 指针查询：`GET /chat/runs?session_id=`、`GET /chat/runs/{run_id}`（仅 session/run/trace/langfuse_url/status，不含 tool 轨迹）。
-- **ChatEvent.type**（契约源）：`token` | `thought` | `tool_start` | `tool_end` | `skill_start` | `skill_end` | `plan` | `citation` | `final` | `error` | `strategy` | `hitl` | `intent` | `agent_start` | `agent_end`
+- **ChatEvent.type**（契约源）：`message_delta` | `thought` | `tool_call` | `tool_result` | `skill_start` | `skill_end` | `plan` | `citation` | `run_started` | `run_finished` | `run_failed` | `hitl_required` | `intent` | `agent_start` | `agent_end`
 - `strategy` / `final` / `error` / `hitl` 携带 `session_id`、`run_id`、`trace_id`、`langfuse_url`。
 - **能力路由**：入图前 `classify_routing` 产出 `enable_rag` / `enable_web_search` / `strategy` / `skills` / `agents`；`ChatRequest.enable_rag=null` 时由路由决定，显式 true/false 可覆盖。
 - 能力发现（L0 只读，供 Chat/Agent）：
@@ -72,7 +81,30 @@ flowchart TB
   - Skills：`GET/POST /skills`，`GET/PUT/DELETE /skills/{name}`，`PATCH /skills/{name}/enabled`
   - MCP：`GET/POST /mcp`，`GET/PUT/DELETE /mcp/{name}`，`PATCH /mcp/{name}/enabled`，`POST /mcp/{name}/reconnect`
   - 边界：`ToolStore` / `SkillStore` / `McpStore`（shared）⇄ `CapabilitySync`（API 装配）⇄ `ToolRegistry` / `SkillRegistry` / `McpToolBridge`（agent-core）
-  - 动态 Tool 执行体仅为 **HTTP Webhook**；内置工具只读，可启用/禁用
+   - 动态 Tool 执行体仅为 **HTTP Webhook**；内置工具只读，可启用/禁用
+
+平台执行状态流转：
+
+```mermaid
+stateDiagram-v2
+  [*] --> queued
+  queued --> running
+  running --> waiting_approval
+  waiting_approval --> running
+  running --> succeeded
+  running --> failed
+  running --> cancelled
+  state Action {
+    planned --> awaiting_approval
+    awaiting_approval --> approved
+    approved --> executing
+    executing --> verifying
+    executing --> unknown
+    unknown --> verifying
+    verifying --> succeeded
+    verifying --> failed
+  }
+```
 - 提示词版本（独立能力，经装配层注入 Agent）：
   - `GET /prompts` / `GET /prompts/{key}`
   - `POST /prompts/{key}/versions`（发版，默认同步激活）

@@ -14,6 +14,7 @@ from app.api.v1 import (
     mcp_servers,
     metrics,
     online_eval_api,
+    platform_api,
     prompts,
     skills,
     tools,
@@ -27,6 +28,7 @@ router.include_router(documents.router, tags=["documents"])
 router.include_router(knowledge_bases.router, tags=["knowledge-bases"])
 router.include_router(eval_api.router, tags=["eval"])
 router.include_router(online_eval_api.router, tags=["eval"])
+router.include_router(platform_api.router)
 router.include_router(metrics.router, tags=["metrics"])
 router.include_router(capabilities.router, tags=["capabilities"])
 router.include_router(prompts.router)

@@ -2,7 +2,13 @@
   <div class="chat-shell">
     <main class="chat-main">
       <div class="thread-head">
-        <span class="thread-title">{{ activeSessionTitle }}</span>
+        <div class="thread-heading">
+          <span class="thread-title">{{ activeSessionTitle }}</span>
+          <button v-if="activeAgentId" type="button" class="agent-context" title="返回 Agent 详情" @click="router.push('/platform')">
+            <span class="agent-context-dot" aria-hidden="true" />
+            {{ agentContext?.name || activeAgentId }}<template v-if="agentContext?.version"> · {{ agentContext.version }}</template>
+          </button>
+        </div>
         <span class="thread-actions">
           <span v-if="sessionId" class="session-id" :title="sessionId">{{ shortId }}</span>
           <!-- 会话操作菜单：重命名 / 删除 -->
@@ -33,9 +39,9 @@
       <div ref="threadRef" class="thread" @scroll="onThreadScroll" @click="onThreadClick">
         <div v-if="!messages.length && !loading" class="welcome">
           <div class="welcome-mark" aria-hidden="true">A</div>
-          <p class="welcome-kicker">Agent Platform</p>
-          <h1>今天想一起解决什么？</h1>
-          <p>从企业知识、公开信息或一段语音开始。</p>
+          <p class="welcome-kicker">{{ activeAgentId ? 'ACTIVE AGENT' : 'Agent Platform' }}</p>
+          <h1>{{ activeAgentId ? `运行 ${agentContext?.name || activeAgentId}` : '今天想一起解决什么？' }}</h1>
+          <p>{{ activeAgentId ? `当前使用 ${agentContext?.version || 'active Release'} 配置` : '从企业知识、公开信息或一段语音开始。' }}</p>
           <div class="suggestions">
             <button v-for="s in suggestions" :key="s" type="button" class="chip" @click="useSuggestion(s)">
               {{ s }}
@@ -191,7 +197,12 @@
             <span>{{ recording ? '正在录音' : '正在将语音转换为文字…' }}</span>
             <button v-if="recording" type="button" class="voice-cancel" @click="cancelVoiceInput">取消</button>
           </div>
-          <div v-if="selectedSkills.length" class="skill-chips">
+          <div v-if="!activeAgentId && mentionedAgent" class="skill-chips">
+            <button type="button" class="agent-mention-chip" :title="`取消使用 ${mentionedAgent.name}`" @click="clearMentionedAgent">
+              @{{ mentionedAgent.name }}<span aria-hidden="true">×</span>
+            </button>
+          </div>
+          <div v-if="!isAgentRun && selectedSkills.length" class="skill-chips">
             <button
               v-for="name in selectedSkills"
               :key="name"
@@ -205,7 +216,24 @@
             </button>
           </div>
           <div class="input-wrap">
-            <div v-if="slashOpen" class="slash-pop" @mousedown.prevent>
+            <div v-if="!activeAgentId && mentionOpen" class="slash-pop agent-mention-pop" @mousedown.prevent>
+              <div class="slash-head">选择 Agent</div>
+              <button
+                v-for="(agent, idx) in filteredMentionAgents"
+                :key="agent.agentId"
+                type="button"
+                class="slash-item"
+                :class="{ on: idx === mentionIndex }"
+                @mouseenter="mentionIndex = idx"
+                @click="pickMentionAgent(agent)"
+              >
+                <strong>@{{ agent.name }}</strong>
+                <em>{{ agent.version }} · {{ agent.agentId }}</em>
+              </button>
+              <div v-if="mentionAgentsLoading" class="slash-empty">正在加载可用 Agent…</div>
+              <div v-else-if="!filteredMentionAgents.length" class="slash-empty">{{ mentionAgentsError || '没有可用 Agent' }}</div>
+            </div>
+            <div v-if="!isAgentRun && slashOpen" class="slash-pop" @mousedown.prevent>
               <div class="slash-head">选择 Skill</div>
               <button
                 v-for="(s, idx) in filteredSkills"
@@ -228,7 +256,7 @@
               v-model="message"
               rows="1"
               :disabled="loading"
-              placeholder="输入消息，或用 / 选择 Skill…"
+              :placeholder="isAgentRun ? `向 ${runAgentName} 发送消息` : '输入消息，输入 @ 选择 Agent，或用 / 选择 Skill…'"
               @keydown="onKeydown"
               @input="onInput"
               ref="inputRef"
@@ -236,7 +264,9 @@
           </div>
           <div class="composer-bar">
             <div class="tools" @click.stop>
+              <span v-if="isAgentRun" class="release-managed">{{ activeAgentId ? (agentContextError || '能力与知识库由 active Release 管理') : `${mentionedAgent?.name} 的能力与知识库由 active Release 管理` }}</span>
               <button
+                v-if="!isAgentRun"
                 type="button"
                 class="composer-tool"
                 :class="{ on: slashOpen || selectedSkills.length > 0 }"
@@ -246,6 +276,7 @@
                 <span aria-hidden="true">＋</span><span>技能</span>
               </button>
               <button
+                v-if="!isAgentRun"
                 type="button"
                 class="composer-tool settings-trigger"
                 :class="{ on: settingsOpen }"
@@ -254,7 +285,7 @@
               >
                 <span aria-hidden="true">☰</span><span>{{ preferenceLabel }}</span>
               </button>
-              <div v-if="settingsOpen" class="settings-pop">
+              <div v-if="!isAgentRun && settingsOpen" class="settings-pop">
                 <div class="settings-section">
                   <span class="settings-label">知识库</span>
                   <div class="settings-options" role="group" aria-label="RAG">
@@ -341,6 +372,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { fetchSkills, type SkillCatalogItem } from '../api/capabilities'
 import { sendChatFeedback } from '../api/chat'
 import { listKnowledgeBases, type KnowledgeBaseItem } from '../api/documents'
+import { fetchPlatformAgents, fetchPlatformReleases } from '../api/platform'
 import { getVoiceOptions, synthesizeSpeech, transcribeAudio } from '../api/voice'
 import {
   activity,
@@ -370,6 +402,20 @@ import { codeTextOf, renderMarkdown } from '../utils/markdown'
 
 const route = useRoute()
 const router = useRouter()
+const activeAgentId = computed(() => typeof route.query.agent === 'string' ? route.query.agent : '')
+const agentContext = ref<{ name: string; version: string } | null>(null)
+const agentContextError = ref('')
+type MentionAgent = { agentId: string; name: string; version: string }
+const mentionedAgent = ref<MentionAgent | null>(null)
+const mentionAgents = ref<MentionAgent[]>([])
+const mentionAgentsLoading = ref(false)
+const mentionAgentsLoaded = ref(false)
+const mentionAgentsError = ref('')
+const isAgentRun = computed(() => Boolean(activeAgentId.value || mentionedAgent.value))
+const runAgentId = computed(() => activeAgentId.value || mentionedAgent.value?.agentId || '')
+const runAgentName = computed(() => activeAgentId.value
+  ? agentContext.value?.name || activeAgentId.value
+  : mentionedAgent.value?.name || 'Agent')
 
 /* ---------------- 偏好 ---------------- */
 // 策略由后端自动路由；前端不暴露已经收敛为 policy 的内部实现名。
@@ -397,6 +443,8 @@ const showActivity = ref(false)
 const settingsOpen = ref(false)
 const slashOpen = ref(false)
 const slashIndex = ref(0)
+const mentionOpen = ref(false)
+const mentionIndex = ref(0)
 const menuOpen = ref(false)
 const threadRef = ref<HTMLElement | null>(null)
 const inputRef = ref<HTMLTextAreaElement | null>(null)
@@ -480,6 +528,12 @@ const slashMatch = computed(() => {
   return { prefix: m[1], query: (m[2] || '').toLowerCase() }
 })
 
+const mentionMatch = computed(() => {
+  const m = message.value.match(/(^|[\s\n])@([^\s@]*)$/)
+  if (!m) return null
+  return { prefix: m[1], query: (m[2] || '').toLowerCase() }
+})
+
 const filteredSkills = computed(() => {
   const q = slashMatch.value?.query ?? ''
   const list = skillOptions.value.length ? skillOptions.value : FALLBACK_SKILLS
@@ -487,6 +541,14 @@ const filteredSkills = computed(() => {
   return list.filter(
     (s) => s.name.toLowerCase().includes(q) || (s.description || '').toLowerCase().includes(q),
   )
+})
+
+const filteredMentionAgents = computed(() => {
+  const query = mentionMatch.value?.query || ''
+  if (!query) return mentionAgents.value
+  return mentionAgents.value.filter((agent) => (
+    agent.name.toLowerCase().includes(query) || agent.agentId.toLowerCase().includes(query)
+  ))
 })
 
 /* ---------------- 会话历史 ---------------- */
@@ -603,10 +665,12 @@ async function sendCurrent() {
   message.value = ''
   showActivity.value = false
   slashOpen.value = false
+  mentionOpen.value = false
   settingsOpen.value = false
   void nextTick(autoResize)
   autoFollow.value = true
   await send(payload, {
+    agentId: runAgentId.value || undefined,
     strategy,
     enableRag: enableRag.value,
     skills: selectedSkills.value,
@@ -618,6 +682,7 @@ async function sendCurrent() {
 async function resumeTurn(approved: boolean) {
   const lastUser = [...messages.value].reverse().find((item) => item.role === 'user')
   await resume(approved, {
+    agentId: runAgentId.value || undefined,
     strategy: 'plan_execute',
     message: lastUser?.content || '',
     enableRag: enableRag.value,
@@ -730,6 +795,11 @@ function useSuggestion(text: string) {
 }
 
 function syncSlashMenu() {
+  if (isAgentRun.value || mentionMatch.value) {
+    slashOpen.value = false
+    slashIndex.value = 0
+    return
+  }
   if (slashMatch.value) {
     slashOpen.value = true
     const max = Math.max(filteredSkills.value.length - 1, 0)
@@ -740,14 +810,55 @@ function syncSlashMenu() {
   }
 }
 
+async function loadMentionAgents() {
+  if (mentionAgentsLoading.value || mentionAgentsLoaded.value) return
+  mentionAgentsLoading.value = true
+  mentionAgentsError.value = ''
+  try {
+    const [agentResult, releaseResult] = await Promise.all([
+      fetchPlatformAgents(),
+      fetchPlatformReleases(),
+    ])
+    mentionAgents.value = agentResult.items.flatMap((agent) => {
+      const release = releaseResult.items.find((item) => item.id === agent.current_release_id)
+        || releaseResult.items.find((item) => item.agent_id === agent.agent_id && item.status === 'active')
+      return release ? [{ agentId: agent.agent_id, name: agent.name, version: release.version }] : []
+    })
+  } catch (cause) {
+    mentionAgents.value = []
+    mentionAgentsError.value = cause instanceof Error ? cause.message : '可用 Agent 加载失败'
+  } finally {
+    mentionAgentsLoaded.value = true
+    mentionAgentsLoading.value = false
+  }
+}
+
+function syncMentionMenu() {
+  if (activeAgentId.value || mentionedAgent.value || !mentionMatch.value) {
+    mentionOpen.value = false
+    mentionIndex.value = 0
+    return
+  }
+  mentionOpen.value = true
+  slashOpen.value = false
+  const max = Math.max(filteredMentionAgents.value.length - 1, 0)
+  mentionIndex.value = Math.min(mentionIndex.value, max)
+  void loadMentionAgents()
+}
+
 function onInput() {
   autoResize()
+  syncMentionMenu()
   syncSlashMenu()
 }
 
-watch(message, () => syncSlashMenu())
+watch(message, () => {
+  syncMentionMenu()
+  syncSlashMenu()
+})
 
 function openSlashFromButton() {
+  if (isAgentRun.value) return
   const el = inputRef.value
   if (slashMatch.value) {
     slashOpen.value = true
@@ -773,6 +884,31 @@ function stripSlashToken() {
     .replace(/\s+$/, '')
 }
 
+function stripMentionToken() {
+  message.value = message.value
+    .replace(/(^|\s)@[^\s@]*$/, (_, sp) => (sp === ' ' ? ' ' : ''))
+    .replace(/\s+$/, '')
+}
+
+function pickMentionAgent(agent: MentionAgent) {
+  mentionedAgent.value = agent
+  selectedSkills.value = []
+  selectedKbIds.value = []
+  enableRag.value = null
+  stripMentionToken()
+  mentionOpen.value = false
+  mentionIndex.value = 0
+  void nextTick(() => {
+    autoResize()
+    inputRef.value?.focus()
+  })
+}
+
+function clearMentionedAgent() {
+  mentionedAgent.value = null
+  void nextTick(() => inputRef.value?.focus())
+}
+
 function pickSlashSkill(name: string) {
   if (!selectedSkills.value.includes(name)) {
     selectedSkills.value = [...selectedSkills.value, name]
@@ -791,6 +927,30 @@ function removeSkill(name: string) {
 }
 
 function onKeydown(e: KeyboardEvent) {
+  if (mentionOpen.value && filteredMentionAgents.value.length) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      mentionIndex.value = (mentionIndex.value + 1) % filteredMentionAgents.value.length
+      return
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      mentionIndex.value = (mentionIndex.value - 1 + filteredMentionAgents.value.length) % filteredMentionAgents.value.length
+      return
+    }
+    if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+      e.preventDefault()
+      const agent = filteredMentionAgents.value[mentionIndex.value]
+      if (agent) pickMentionAgent(agent)
+      return
+    }
+  }
+  if (mentionOpen.value && e.key === 'Escape') {
+    e.preventDefault()
+    stripMentionToken()
+    mentionOpen.value = false
+    return
+  }
   if (slashOpen.value && filteredSkills.value.length) {
     if (e.key === 'ArrowDown') {
       e.preventDefault()
@@ -845,6 +1005,7 @@ function onDocClick(e: MouseEvent) {
   const target = e.target as HTMLElement | null
   if (!target?.closest('.composer') && !target?.closest('.head-menu')) {
     slashOpen.value = false
+    mentionOpen.value = false
     settingsOpen.value = false
     menuOpen.value = false
   }
@@ -941,11 +1102,35 @@ function autoResize() {
   el.style.height = `${Math.min(el.scrollHeight, 160)}px`
 }
 
+async function loadAgentContext(agentId: string) {
+  agentContext.value = null
+  agentContextError.value = ''
+  if (!agentId) return
+  try {
+    const [agentResult, releaseResult] = await Promise.all([
+      fetchPlatformAgents(),
+      fetchPlatformReleases(agentId),
+    ])
+    const agent = agentResult.items.find((item) => item.agent_id === agentId)
+    const release = releaseResult.items.find((item) => item.id === agent?.current_release_id)
+      || releaseResult.items.find((item) => item.status === 'active')
+    agentContext.value = {
+      name: agent?.name || agentId,
+      version: release?.version || '',
+    }
+    if (!release) agentContextError.value = '没有可用的 active Release'
+  } catch (cause) {
+    agentContext.value = { name: agentId, version: '' }
+    agentContextError.value = cause instanceof Error ? cause.message : 'Agent 信息加载失败'
+  }
+}
+
 /* ---------------- 生命周期 ---------------- */
 onMounted(async () => {
   document.addEventListener('click', onDocClick)
 
   void refreshSessions(true)
+  void loadAgentContext(activeAgentId.value)
 
   const querySession = route.query.session
   const restoreId = typeof querySession === 'string' && querySession ? querySession : lastActiveSessionId()
@@ -985,6 +1170,17 @@ watch(
     if (id && id !== sessionId.value) void selectSession(id)
   },
 )
+
+watch(activeAgentId, (agentId) => {
+  mentionedAgent.value = null
+  selectedSkills.value = []
+  selectedKbIds.value = []
+  enableRag.value = null
+  slashOpen.value = false
+  mentionOpen.value = false
+  settingsOpen.value = false
+  void loadAgentContext(agentId)
+})
 
 onBeforeUnmount(() => {
   document.removeEventListener('click', onDocClick)
@@ -1035,6 +1231,33 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   min-width: 0;
 }
+
+.thread-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.agent-context {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 280px;
+  padding: 4px 7px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--ink-2);
+  background: var(--bg-soft);
+  cursor: pointer;
+  font: 500 11px/1.2 var(--font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-context:hover { border-color: var(--accent); color: var(--accent); }
+.agent-context-dot { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: var(--ok); }
 
 .thread-actions {
   display: flex;
@@ -1626,6 +1849,21 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
+.agent-mention-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, var(--ok) 55%, var(--border));
+  border-radius: 999px;
+  color: var(--ok);
+  background: var(--ok-soft);
+  cursor: pointer;
+  font: 500 12px var(--font);
+}
+
+.agent-mention-chip:hover { color: var(--ink); }
+
 .input-wrap {
   position: relative;
 }
@@ -1735,6 +1973,18 @@ textarea:disabled {
   position: relative;
   flex: 1;
   min-width: 0;
+}
+
+.release-managed {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: min(420px, 52vw);
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .composer-tool {

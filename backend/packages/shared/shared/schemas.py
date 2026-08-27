@@ -88,6 +88,12 @@ class ChatRequest(BaseModel):
     """对话请求。"""
 
     message: str = Field(..., min_length=1, description="用户问题")
+    agent_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        description="可选 Agent ID；提供后按当前调用方选择 active Release",
+    )
     session_id: str | None = Field(default=None, description="会话 ID，用于 checkpoint")
     strategy: AgentStrategy = Field(
         default=AgentStrategy.AUTO,

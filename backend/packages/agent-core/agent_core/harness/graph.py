@@ -66,6 +66,7 @@ async def _stream_response(
     messages: list[dict[str, Any]],
     *,
     tools: list[dict[str, Any]] | None,
+    model: str | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """消费结构化 LLM stream，并把纯文本增量送到 LangGraph custom stream。"""
     from langgraph.config import get_stream_writer
@@ -74,7 +75,10 @@ async def _stream_response(
     text_parts: list[str] = []
     calls: dict[int, dict[str, Any]] = {}
     usage: dict[str, Any] = {}
-    async for event in llm.chat_stream_response(messages, tools=tools):
+    kwargs: dict[str, Any] = {"tools": tools}
+    if model:
+        kwargs["model"] = model
+    async for event in llm.chat_stream_response(messages, **kwargs):
         content = str(event.get("content") or "")
         if content:
             text_parts.append(content)
@@ -154,6 +158,7 @@ def build_harness_graph(
     permissions: PermissionEngine | None = None,
     checkpointer: Any = None,
     max_iterations: int | None = None,
+    model: str | None = None,
 ):
     """构建单循环 harness 图；policy 与组件在构建期注入闭包。"""
     ctx = context_manager or ContextManager(llm)
@@ -189,10 +194,13 @@ def build_harness_graph(
                 and not policy.expects_plan_first
             ):
                 resp, streamed_final = await _stream_response(
-                    llm, prompt_messages, tools=tools_schema or None
+                    llm, prompt_messages, tools=tools_schema or None, model=model
                 )
             else:
-                resp = await llm.chat(prompt_messages, tools=tools_schema or None)
+                kwargs: dict[str, Any] = {"tools": tools_schema or None}
+                if model:
+                    kwargs["model"] = model
+                resp = await llm.chat(prompt_messages, **kwargs)
         except Exception as exc:
             logger.exception("harness llm call failed")
             return {"error": _user_facing_llm_error(exc), "done": True}

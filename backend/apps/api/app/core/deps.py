@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import aio_pika
-
 from agent_core import AgentRuntime
+from agent_core.platform import CapabilityBroker, PlatformMetrics, RabbitMQTriggerDispatcher
 from agent_core.prompts import BUILTIN_PROMPT_SEEDS, BuiltinPromptProvider
 from agent_core.skills import SkillRegistry, filesystem_skill_seeds
 from agent_core.tools import ToolRegistry
@@ -16,24 +16,25 @@ from llm_gateway import LLMGateway, build_rate_limiter
 from rag.models import RetrievalResult
 from rag.mq import RagPublisher, declare_topology
 from rag.retrieve import RetrievalScope, RetrieveService
+from rag.retrieve.reranker import HttpReranker
 from rag.store import (
     InMemoryVectorStore,
-    MinioObjectStore,
     MilvusVectorStore,
+    MinioObjectStore,
     OpenSearchLexicalStore,
 )
-from rag.retrieve.reranker import HttpReranker
-from shared.config import settings
-from shared.db import Database, PostgresStatusStore, PostgresUsageRecorder
 from shared.chat_store import ChatSessionStore
+from shared.config import settings
 from shared.dataset_store import EvalDatasetStore
+from shared.db import Database, PostgresStatusStore, PostgresUsageRecorder
 from shared.eval_case_store import EvalCaseStore
 from shared.eval_run_store import EvalRunStore
-from shared.online_eval import OnlineJudgeService
 from shared.logging import get_logger
-from shared.rag_store import ProductionRagStore
 from shared.mcp_store import McpStore
+from shared.online_eval import OnlineJudgeService
+from shared.platform_store import PlatformStore
 from shared.prompt_store import PromptStore
+from shared.rag_store import ProductionRagStore
 from shared.run_store import AgentRunStore
 from shared.skill_store import SkillStore
 from shared.tool_store import ToolStore
@@ -95,9 +96,12 @@ class AppState:
     skill_store: SkillStore
     mcp_store: McpStore
     run_store: AgentRunStore
-    chat_sessions: "ChatSessionStore"
+    chat_sessions: ChatSessionStore
     capability_sync: CapabilitySync
     rag_store: ProductionRagStore
+    platform_store: PlatformStore | None = None
+    platform_metrics: PlatformMetrics | None = None
+    capability_broker: CapabilityBroker | None = None
     eval_cases: EvalCaseStore | None = None
     eval_runs: EvalRunStore | None = None
     eval_datasets: EvalDatasetStore | None = None
@@ -105,6 +109,7 @@ class AppState:
     online_eval_task: Any = None  # 后台循环 asyncio.Task（eval_online_enabled 门控）
     rabbit_conn: aio_pika.RobustConnection | None = None
     publisher: RagPublisher | None = None
+    trigger_dispatcher: RabbitMQTriggerDispatcher | None = None
     voice: Any = None
     voice_transcripts: VoiceTranscriptStore | None = None
 
@@ -158,7 +163,7 @@ async def _build_vector_store() -> Any:
         store.connect()
         logger.info("milvus connected host=%s", settings.milvus_host)
         return store
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         if settings.allow_inmemory_fallback or settings.app_env == "dev":
             logger.error(
                 "milvus unavailable (%s); using InMemoryVectorStore — "
@@ -174,7 +179,7 @@ async def _build_object_store() -> Any:
         store = MinioObjectStore()
         logger.info("minio connected endpoint=%s", settings.minio_endpoint)
         return store
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         if settings.allow_inmemory_fallback or settings.app_env == "dev":
             from pathlib import Path
 
@@ -220,6 +225,8 @@ async def get_app_state() -> AppState:
     skill_store = SkillStore(db)
     mcp_store = McpStore(db)
     run_store = AgentRunStore(db)
+    platform_store = PlatformStore(db)
+    await platform_store.ensure_legacy(tenant_id=settings.legacy_tenant_id)
     await skill_store.ensure_defaults(filesystem_skill_seeds(settings.skills_dir))
     await mcp_store.ensure_defaults(McpStore.parse_servers_json(settings.mcp_servers_json))
 
@@ -334,16 +341,22 @@ async def get_app_state() -> AppState:
         mcp_store=mcp_store,
     )
     await capability_sync.sync_all()
+    capability_broker = CapabilityBroker()
+    capability_broker.register_tool_registry(tools)
+    for manifest in capability_broker.discover(include_disabled=True):
+        await platform_store.upsert_capability(manifest)
     agent = AgentRuntime(llm=llm, tools=tools, skills=skills, prompt_provider=prompt_provider)
     await agent.setup_checkpointer()
 
     publisher = None
+    trigger_dispatcher = None
     rabbit_conn = None
     try:
         rabbit_conn = await aio_pika.connect_robust(settings.rabbitmq_url)
         channel = await rabbit_conn.channel()
         exchange = await declare_topology(channel)
         publisher = RagPublisher(channel, exchange)
+        trigger_dispatcher = RabbitMQTriggerDispatcher(channel)
         logger.info("rabbitmq connected")
     except Exception as exc:  # noqa: BLE001
         logger.warning("rabbitmq unavailable, document ingest enqueue disabled: %s", exc)
@@ -366,12 +379,16 @@ async def get_app_state() -> AppState:
         chat_sessions=ChatSessionStore(db),
         capability_sync=capability_sync,
         rag_store=rag_store,
+        platform_store=platform_store,
+        platform_metrics=PlatformMetrics(),
+        capability_broker=capability_broker,
         eval_cases=EvalCaseStore(db),
         eval_runs=EvalRunStore(db),
         eval_datasets=EvalDatasetStore(db),
         online_eval=OnlineJudgeService(db, llm, EvalCaseStore(db)),
         rabbit_conn=rabbit_conn,
         publisher=publisher,
+        trigger_dispatcher=trigger_dispatcher,
         voice=voice,
         voice_transcripts=voice_transcripts,
     )

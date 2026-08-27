@@ -1,5 +1,8 @@
 """对话 SSE：流式执行与 HITL 恢复；业务侧落 Langfuse 指针与会话/消息历史。"""
 
+# FastAPI dependencies are intentionally declared in endpoint signatures.
+# ruff: noqa: B008
+
 from __future__ import annotations
 
 import asyncio
@@ -10,15 +13,13 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-
+from rag.observe import record_retrieval_span
 from shared.chat_store import ChatSessionStore, derive_title
 from shared.config import settings
 from shared.eval_case_store import EvalCaseStore
 from shared.logging import get_logger
-from shared.schemas import AgentRunOut, AgentStrategy, ChatRequest
-
-from rag.observe import record_retrieval_span
 from shared.rag_store import Principal
+from shared.schemas import AgentRunOut, AgentStrategy, ChatRequest
 
 from app.core.deps import take_deposited_rag_diagnostics, take_rag_diagnostics
 from app.core.run_tracking import track_run
@@ -40,7 +41,7 @@ async def _collect_low_score_badcase(
     top_score = float(data.get("top_score") or 0.0)
     if top_score >= settings.rag_badcase_min_top_score:
         return
-    kb_id = sorted(kb_ids)[0] if kb_ids else None
+    kb_id = min(kb_ids) if kb_ids else None
     try:
         await store.add_candidate(
             tenant_id=tenant_id,
@@ -56,11 +57,39 @@ async def _collect_low_score_badcase(
 
 class HitlResumeRequest(BaseModel):
     session_id: str
+    agent_id: str | None = Field(default=None, min_length=1, max_length=128)
     strategy: AgentStrategy = AgentStrategy.PLAN_EXECUTE
     approved: bool = True
     plan_steps: list[str] | None = None
     message: str = Field(default="", description="原始问题，用于无 checkpoint 降级重跑")
     enable_rag: bool | None = None
+
+
+def _string_list(value: Any) -> list[str]:
+    return [str(item) for item in value] if isinstance(value, list) else []
+
+
+def _dict_value(value: Any) -> dict[str, Any]:
+    return dict(value) if isinstance(value, dict) else {}
+
+
+async def _select_agent_release(container: Any, principal: Any, agent_id: str | None):
+    if not agent_id:
+        return None
+    store = getattr(container, "platform_store", None)
+    if store is None:
+        raise HTTPException(status_code=503, detail="Agent 平台暂不可用")
+    release = await store.select_release(
+        tenant_id=principal.tenant_id,
+        agent_id=agent_id,
+        principal_id=principal.id,
+    )
+    if release is None:
+        raise HTTPException(
+            status_code=409,
+            detail="该 Agent 没有可用的 active Release，请先完成门禁并激活 Release",
+        )
+    return release
 
 
 def _diagnostics_for_final(event) -> dict[str, Any] | None:
@@ -138,12 +167,22 @@ async def chat_stream(
 ):
     container = request.app.state.container
     session_id = body.session_id or str(uuid.uuid4())
-    requested = set(body.knowledge_base_ids or [])
+    release = await _select_agent_release(container, principal, body.agent_id)
+    release_snapshot = _dict_value((release or {}).get("snapshot"))
+    release_budget = _dict_value(release_snapshot.get("budget"))
+    requested = set(
+        _string_list(release_snapshot.get("knowledge_base_ids"))
+        if release
+        else body.knowledge_base_ids or []
+    )
     if requested and (not principal.is_admin and not requested.issubset(principal.kb_ids)):
         raise HTTPException(status_code=403, detail="knowledge base access denied")
+    effective_enable_rag = body.enable_rag
+    if release and not requested:
+        effective_enable_rag = False
     # 明确关闭 RAG 时无需查询租户知识库和 active version；这段查询会阻塞
     # 首个 SSE 事件，闲聊请求应直接进入模型调用。
-    if not requested and body.enable_rag is not False:
+    if not release and not requested and effective_enable_rag is not False:
         requested = {item["id"] for item in await container.rag_store.list_knowledge_bases(principal)}
     active_versions = (
         await container.rag_store.active_version_ids(principal.tenant_id, requested)
@@ -171,11 +210,20 @@ async def chat_stream(
         events = container.agent.run_stream(
             message=body.message,
             strategy=body.strategy,
-            enable_rag=body.enable_rag,
+            enable_rag=effective_enable_rag,
             session_id=session_id,
-            skills=list(body.skills or []),
+            skills=[] if release else list(body.skills or []),
             retrieval_scope=scope,
             run_id=run_id,
+            forced_unlocked=_string_list(release_snapshot.get("capability_allowlist"))
+            if release
+            else None,
+            runtime_instructions=[str(release_snapshot.get("system_prompt"))]
+            if release and release_snapshot.get("system_prompt")
+            else None,
+            model=str(release_snapshot.get("model") or "") or None,
+            max_iterations=int(release_budget.get("max_steps") or 0) or None,
+            trace_name=f"agent.{body.agent_id}.run" if body.agent_id else "agent.run",
         )
         async for event in track_run(
             getattr(container, "run_store", None),
@@ -184,6 +232,12 @@ async def chat_stream(
             session_id=session_id,
             tenant_id=principal.tenant_id,
             strategy=body.strategy.value if hasattr(body.strategy, "value") else str(body.strategy),
+            platform_store=getattr(container, "platform_store", None),
+            platform_metrics=getattr(container, "platform_metrics", None),
+            principal_id=principal.id,
+            release_id=str((release or {}).get("id") or "legacy"),
+            release_snapshot=release_snapshot or None,
+            platform_budget=release_budget,
         ):
             if event.type == "run_finished":
                 # 检索诊断：优先取按请求 key 存放的载荷，回退 ContextVar（兼容直调/单测）
@@ -224,7 +278,14 @@ async def chat_resume(
 ):
     """HITL（计划审批 / 工具权限）恢复：续跑同一 checkpoint thread，登记为新 run 行。"""
     container = request.app.state.container
-    requested = {item["id"] for item in await container.rag_store.list_knowledge_bases(principal)}
+    release = await _select_agent_release(container, principal, body.agent_id)
+    release_snapshot = _dict_value((release or {}).get("snapshot"))
+    release_budget = _dict_value(release_snapshot.get("budget"))
+    requested = set(_string_list(release_snapshot.get("knowledge_base_ids")))
+    if not release:
+        requested = {item["id"] for item in await container.rag_store.list_knowledge_bases(principal)}
+    if requested and (not principal.is_admin and not requested.issubset(principal.kb_ids)):
+        raise HTTPException(status_code=403, detail="knowledge base access denied")
     scope = {
         "tenant_id": principal.tenant_id,
         "kb_ids": sorted(requested),
@@ -242,11 +303,20 @@ async def chat_resume(
         events = container.agent.run_stream(
             message=body.message or "(resume)",
             strategy=body.strategy,
-            enable_rag=body.enable_rag,
+            enable_rag=False if release and not requested else body.enable_rag,
             session_id=body.session_id,
             resume_value=resume_value,
             retrieval_scope=scope,
             run_id=run_id,
+            forced_unlocked=_string_list(release_snapshot.get("capability_allowlist"))
+            if release
+            else None,
+            runtime_instructions=[str(release_snapshot.get("system_prompt"))]
+            if release and release_snapshot.get("system_prompt")
+            else None,
+            model=str(release_snapshot.get("model") or "") or None,
+            max_iterations=int(release_budget.get("max_steps") or 0) or None,
+            trace_name=f"agent.{body.agent_id}.resume" if body.agent_id else "agent.resume",
         )
         async for event in track_run(
             getattr(container, "run_store", None),
@@ -255,6 +325,12 @@ async def chat_resume(
             session_id=str(body.session_id or ""),
             tenant_id=principal.tenant_id,
             strategy=body.strategy.value if hasattr(body.strategy, "value") else str(body.strategy),
+            platform_store=getattr(container, "platform_store", None),
+            platform_metrics=getattr(container, "platform_metrics", None),
+            principal_id=principal.id,
+            release_id=str((release or {}).get("id") or "legacy"),
+            release_snapshot=release_snapshot or None,
+            platform_budget=release_budget,
         ):
             if event.type == "run_finished":
                 data = _diagnostics_for_final(event)

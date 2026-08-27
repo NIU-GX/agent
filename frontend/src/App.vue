@@ -168,6 +168,7 @@ const router = useRouter()
 const langfuseUrl = (import.meta.env.VITE_LANGFUSE_URL as string | undefined) || 'http://localhost:3000'
 
 const workItems = [
+  { to: '/platform', label: 'Agent', icon: '◈' },
   { to: '/docs', label: '知识库', icon: '📚' },
 ]
 

@@ -76,3 +76,14 @@ async def rag_metrics_prometheus(request: Request, _: None = Depends(require_api
         content=render_prometheus(data),
         media_type="text/plain; version=0.0.4; charset=utf-8",
     )
+
+
+@router.get("/metrics/platform/prometheus")
+async def platform_metrics_prometheus(request: Request, _: None = Depends(require_api_key)):
+    """Stable Prometheus endpoint for platform Run/Action/approval counters."""
+    metrics = getattr(request.app.state.container, "platform_metrics", None)
+    content = metrics.render() if metrics is not None else ""
+    return Response(
+        content=content,
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )

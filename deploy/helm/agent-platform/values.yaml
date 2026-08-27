@@ -2,12 +2,15 @@ replicaCount:
   api: 2
   worker: 2
   parser: 1
+  platformConsumer: 1
+  fakeService: 1
   web: 1
   litellm: 1
 
 image:
   api: agent-platform/api:0.1.0
   worker: agent-platform/worker:0.1.0
+  fakeService: agent-platform/fake-service:0.1.0
   web: agent-platform/web:0.1.0
   litellm: ghcr.io/berriai/litellm:main-stable
   opensearch: opensearchproject/opensearch:2.14.0

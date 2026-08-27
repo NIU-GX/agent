@@ -190,6 +190,46 @@ services:
       litellm:
         condition: service_healthy
 
+  platform-consumer:
+    build:
+      context: ..
+      dockerfile: deploy/docker/Dockerfile.api
+    restart: unless-stopped
+    command: ["python", "-m", "app.platform_consumer"]
+    env_file:
+      - ../.env
+    environment:
+      POSTGRES_HOST: postgres
+      REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      MILVUS_HOST: milvus
+      MINIO_ENDPOINT: minio:9000
+      LLM_BASE_URL: http://litellm:4000
+      OPENSEARCH_URL: http://opensearch:9200
+      ALLOW_INMEMORY_FALLBACK: "false"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      litellm:
+        condition: service_healthy
+
+  fake-service:
+    build:
+      context: ..
+      dockerfile: deploy/docker/Dockerfile.fake-service
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   web:
     build:
       context: ..

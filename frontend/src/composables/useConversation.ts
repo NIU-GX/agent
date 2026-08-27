@@ -58,6 +58,7 @@ export type InfoActivity = {
 export type ActivityItem = ToolActivity | AgentActivity | InfoActivity
 
 export type SendOptions = {
+  agentId?: string
   strategy: string
   enableRag?: boolean | null
   skills?: string[]
@@ -353,6 +354,7 @@ export async function send(text: string, opts: SendOptions) {
     await streamChat(
       {
         message: text,
+        agent_id: opts.agentId,
         strategy: opts.strategy,
         enable_rag: opts.enableRag ?? undefined,
         session_id: sessionId.value || undefined,
@@ -373,7 +375,7 @@ export async function send(text: string, opts: SendOptions) {
 
 export async function resume(
   approved: boolean,
-  opts: { strategy?: string; message: string; enableRag?: boolean | null; planSteps?: string[] },
+  opts: { agentId?: string; strategy?: string; message: string; enableRag?: boolean | null; planSteps?: string[] },
 ) {
   if (!sessionId.value || loading.value) return
   loading.value = true
@@ -387,6 +389,7 @@ export async function resume(
     await resumeChat(
       {
         session_id: sessionId.value,
+        agent_id: opts.agentId,
         strategy: opts.strategy || 'plan_execute',
         approved,
         message: opts.message,
